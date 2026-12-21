@@ -20,7 +20,7 @@
 #include <string.h>
 
 #define TAG "PanVKShim"
-#include <log.h>
+#include "log.h"
 
 #if defined(__aarch64__) || defined(__x86_64__)
 /* Default library search path inside the isolated namespace. */
@@ -70,7 +70,7 @@ struct android_namespace_t *linker_ns_load(const char *lib_search_path,
 
 void *linker_ns_dlopen(struct android_namespace_t *ns, const char *name, int flag)
 {
-    struct android_dlextinfo dlextinfo;
+    android_dlextinfo dlextinfo;
     memset(&dlextinfo, 0, sizeof(dlextinfo));
     dlextinfo.flags = ANDROID_DLEXT_USE_NAMESPACE;
     dlextinfo.library_namespace = ns;

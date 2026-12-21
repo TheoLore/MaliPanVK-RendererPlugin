@@ -23,7 +23,7 @@
 #include <inttypes.h>
 
 #define TAG __FILE_NAME__
-#include <log.h>
+#include "log.h"
 
 #ifndef PANVK_SHIM_DIAG
 #define PANVK_SHIM_DIAG 0

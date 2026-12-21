@@ -12,7 +12,7 @@
 #include <stddef.h>
 
 #define TAG __FILE_NAME__
-#include <log.h>
+#include "log.h"
 
 typedef void *(*dlsym_impl)(void *handle, const char *proc);
 
