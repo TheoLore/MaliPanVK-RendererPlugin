@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
@@ -14,7 +16,7 @@ val panvkShimDiag: String = (project.findProperty("panvkShimDiag") as String?)
 // (see keystore.properties.example and README.md). Without it, the release
 // build is left unsigned; debug builds are unaffected.
 val keystorePropertiesFile = rootProject.file("keystore.properties")
-val keystoreProperties = java.util.Properties().apply {
+val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
         keystorePropertiesFile.inputStream().use { load(it) }
     }
