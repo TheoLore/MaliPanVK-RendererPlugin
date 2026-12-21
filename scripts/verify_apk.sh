@@ -116,7 +116,7 @@ def badging_has(pattern, label):
     if not re.search(pattern, badging, re.M):
         errors.append(f"badging: missing {label} (pattern {pattern!r})")
 
-badging_has(r"^package: name='io\.github\.theolore\.malipanvk' versionCode='1' versionName='1\.0\.0'", "package/version")
+badging_has(r"^package: name='io\.github\.theolore\.malipanvk' versionCode='2' versionName='1\.0\.1'", "package/version")
 badging_has(r"^sdkVersion:'31'$", "minSdk 31")
 badging_has(r"^targetSdkVersion:'34'$", "targetSdk 34")
 m = re.search(r"^native-code:\s*(.*)$", badging, re.M)
@@ -140,6 +140,7 @@ import sys, zipfile
 apk = sys.argv[1]
 required_libs = [
     "lib/arm64-v8a/libvulkan.so",
+    "lib/arm64-v8a/libpanvk_linkerhook.so",
     "lib/arm64-v8a/libGLMojo.so",
     "lib/arm64-v8a/libvulkan_panfrost.so",
 ]
@@ -186,6 +187,10 @@ echo "==> Checking ELF metadata"
 "$READELF" -d "$LIBDIR/libvulkan.so" > "$TMP/shim.dyn"
 "$READELF" -h "$LIBDIR/libvulkan.so" > "$TMP/shim.ehdr"
 "$READELF" -l --wide "$LIBDIR/libvulkan.so" > "$TMP/shim.phdr"
+"$NM" -D --defined-only "$LIBDIR/libpanvk_linkerhook.so" > "$TMP/hook.nm"
+"$READELF" -d "$LIBDIR/libpanvk_linkerhook.so" > "$TMP/hook.dyn"
+"$READELF" -h "$LIBDIR/libpanvk_linkerhook.so" > "$TMP/hook.ehdr"
+"$READELF" -l --wide "$LIBDIR/libpanvk_linkerhook.so" > "$TMP/hook.phdr"
 "$READELF" -d "$LIBDIR/libGLMojo.so" > "$TMP/glmojo.dyn"
 "$READELF" -h "$LIBDIR/libGLMojo.so" > "$TMP/glmojo.ehdr"
 "$READELF" -l --wide "$LIBDIR/libGLMojo.so" > "$TMP/glmojo.phdr"
@@ -220,7 +225,7 @@ def check_elf(prefix, label):
         if align != 0x4000:
             errors.append(f"{label}: LOAD alignment {cols[-1]}, expected 0x4000 ({l.strip()})")
 
-for prefix, label in [("shim", "libvulkan.so"), ("glmojo", "libGLMojo.so"), ("panvk", "libvulkan_panfrost.so")]:
+for prefix, label in [("shim", "libvulkan.so"), ("hook", "libpanvk_linkerhook.so"), ("glmojo", "libGLMojo.so"), ("panvk", "libvulkan_panfrost.so")]:
     check_elf(prefix, label)
 
 # --- shim exports ---
@@ -258,6 +263,17 @@ else:
     if has_trace or has_prof:
         errors.append("clean build contains PANVK_SHIM_TRACE/PROF (diagnostic wrappers leaked into release)")
 
+# --- linkerhook ---
+hook_dyn = read("hook.dyn")
+if not re.search(r"SONAME.*\[libpanvk_linkerhook\.so\]", hook_dyn):
+    errors.append("libpanvk_linkerhook.so: SONAME is not libpanvk_linkerhook.so")
+if not re.search(r"GLOBAL", hook_dyn):
+    errors.append("libpanvk_linkerhook.so: missing DF_1_GLOBAL flag (-Wl,-z,global)")
+hook_exported = {line.split()[-1] for line in read("hook.nm").splitlines() if line.strip()}
+for sym in ("panvk_linkerhook_pass_handles", "panvk_linkerhook_hits", "android_dlopen_ext", "android_load_sphal_library", "atrace_get_enabled_tags"):
+    if sym not in hook_exported:
+        errors.append(f"libpanvk_linkerhook.so: missing exported symbol {sym}")
+
 # --- GLMojo placeholder ---
 if not re.search(r"SONAME.*\[libGLMojo\.so\]", read("glmojo.dyn")):
     errors.append("libGLMojo.so: SONAME is not libGLMojo.so")
@@ -278,7 +294,7 @@ if errors:
 print(f"Shim exports: {sorted(required_exports)}")
 print(f"Shim DT_NEEDED: {sorted(needed)}")
 print(f"Shim build: {'diagnostic (PANVK_SHIM_DIAG=1)' if expect_diag == '1' else 'clean (PANVK_SHIM_DIAG=0)'}")
-print("All three libraries: ELF64 AArch64, 16 KB (0x4000) LOAD alignment, SONAMEs OK")
+print("All four libraries: ELF64 AArch64, 16 KB (0x4000) LOAD alignment, SONAMEs OK")
 print("PanVK ICD SHA-256 matches the v1.7.0 release binary")
 PY
 

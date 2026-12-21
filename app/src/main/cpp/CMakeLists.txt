@@ -43,6 +43,14 @@ target_link_options(vulkan PRIVATE "-Wl,-z,max-page-size=16384")
 # isolated namespace created by nsbypass.c.
 target_link_libraries(vulkan PRIVATE log dl android)
 
+# libpanvk_linkerhook.so - DF_1_GLOBAL hook loaded into panvk-primary so the
+# SONAME-patched system libvulkan.so ("libpanvlk.so") receives PanVK instead of
+# the vendor Vulkan HAL.
+add_library(panvk_linkerhook SHARED panvk_linkerhook.c)
+set_target_properties(panvk_linkerhook PROPERTIES OUTPUT_NAME "panvk_linkerhook")
+target_compile_options(panvk_linkerhook PRIVATE -Wall -Wextra -fvisibility=hidden)
+target_link_options(panvk_linkerhook PRIVATE "-Wl,-z,global" "-Wl,-z,max-page-size=16384")
+
 # libGLMojo.so - placeholder "desktop GL" library file.
 # Copper's V1 PluginRenderSpec.compatibleDevice() requires the GL entry of the
 # 'renderer' metadata to exist, and openGlLibrary() returns its absolute path.

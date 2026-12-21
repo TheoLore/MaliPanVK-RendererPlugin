@@ -1,42 +1,28 @@
 /*
- * panvk_shim.c — Vulkan loader shim between the game (LWJGL/SDL) and the
- * PanVK ICD (libvulkan_panfrost.so) bundled by MaliPanVK-RendererPlugin.
+ * panvk_shim.c — Vulkan loader shim for CopperLauncher's
+ * MaliPanVK-RendererPlugin.
  *
- * Original author: d4urw (PlazasCristofher) — Basalt Driver project
- *   https://github.com/PlazasCristofher/Basalt-Driver
- * The original design and implementation are his work; this file is a
- * modified derivative and keeps the original Apache-2.0 license.
+ * Why this shim exists:
+ *   libvulkan_panfrost.so (JimVulkan/mali-panvk) is built with
+ *   -Dplatforms=android and exports the Android HAL Vulkan ICD interface
+ *   (HMI + vk_icd* + VK_ANDROID_native_buffer). It intentionally does NOT
+ *   compile PANVK_USE_WSI_PLATFORM, so it does not expose VK_KHR_surface,
+ *   VK_KHR_android_surface, or VK_KHR_swapchain on its own.
  *
- * Modified by xzvince2 (v5):
- *   - English comments/logging.
- *   - ANativeWindow acquire/release on shim-created surfaces (lifetime fix).
- *   - Surface registry: only free shim-created surfaces, forward the rest.
- *   - vkDestroyInstance wrapper resets cached instance/device-proc state.
- *   - Cached instance/gdpa are atomic; ICD interface negotiation falls back
- *     to vk_icdGetInstanceProcAddr (ICD interface v7); physical-device proc
- *     fallback via vk_icdGetPhysicalDeviceProcAddr (v4+).
- *   - Surface layout static asserts; VK_ICD_WSI_PLATFORM_ANDROID verified
- *     against Khronos vk_icd.h (MIR,WAYLAND,WIN32,XCB,XLIB,ANDROID => 5).
- *   - PROF: frame-time p50/p99, approx 1% low fps, stutter count, acquire
- *     result counters; logs ICD device/driver version once.
- *
- * Modified for CopperLauncher's MaliPanVK-RendererPlugin (v6):
- *   - Loads the PanVK ICD inside a private isolated linker namespace
- *     (android_create_namespace + android_link_namespaces) so its non-public
- *     platform dependencies (libc++.so, libhardware.so, libsync.so) and the
- *     runtime-opened libui.so resolve on Android 12+, regardless of the app
- *     namespace's public-library restrictions. Falls back to a plain dlopen.
- *   - Also exports the three ICD entry points
- *     (vk_icdGetInstanceProcAddr, vk_icdGetPhysicalDeviceProcAddr,
- *     vk_icdNegotiateLoaderICDInterfaceVersion), as in Basalt v5, so tools
- *     that load this library as an ICD can use it too.
- *
- * The handle owner (LWJGL, SDL) dlsym's:
- *   vkGetInstanceProcAddr / vkGetDeviceProcAddr
- * The ICD (libvulkan_panfrost.so) only exports vk_icd* entry points, so this
- * shim exports the loader entry points and the ICD entry points, and does the
- * minimal loader job: ICD interface negotiation, instance layer/extension
- * enumeration, instance creation, and the Android surface path.
+ * How this shim makes Vulkan work cleanly with zero Zink/OpenGL:
+ *   1. Loads libvulkan_panfrost.so inside an isolated linker namespace
+ *      ("panvk-driver") so its platform dependencies (libc++.so,
+ *      libhardware.so, libsync.so, libnativewindow.so, runtime libui.so)
+ *      resolve on Android 12+ without touching the app namespace.
+ *   2. Creates a second isolated namespace ("panvk-primary"), loads
+ *      libpanvk_linkerhook.so (DF_1_GLOBAL) inside it to intercept Android's
+ *      HAL loader lookups ("vulkan.*.so"), and loads a SONAME-patched copy of
+ *      /system/lib64/libvulkan.so ("libpanvlk.so") via memfd into that
+ *      namespace.
+ *   3. Forwards vkGetInstanceProcAddr / vkGetDeviceProcAddr to libpanvlk.so,
+ *      so Minecraft / SDL3 gets real Android VK_KHR_surface,
+ *      VK_KHR_android_surface, and VK_KHR_swapchain backed directly by PanVK.
+ *   4. Also exports the three vk_icd* entry points forwarded to PanVK directly.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -47,8 +33,8 @@
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
+#include <android/dlext.h>
 #include <android/log.h>
-#include <android/native_window.h>
 #include <dlfcn.h>
 #include <limits.h>
 #include <pthread.h>
@@ -65,9 +51,8 @@
 
 #define TAG "PanVKShim"
 
-/* PANVK_SHIM_DIAG=1: trace, PROF timers, stderr logging (diagnostic build).
- * PANVK_SHIM_DIAG=0: clean build — no timing wrappers, no stderr, no trace;
- * correctness fixes (surface lifetime, instance reset) stay active. */
+/* PANVK_SHIM_DIAG=1: TRACE, PROF timers, stderr logging (diagnostic build).
+ * PANVK_SHIM_DIAG=0: clean build — errors + one load summary line only. */
 #ifndef PANVK_SHIM_DIAG
 #define PANVK_SHIM_DIAG 0
 #endif
@@ -87,7 +72,13 @@ static void shim_log(int prio, const char *lvl, const char *fmt, ...)
         fputs(line, stderr);
     }
 #else
+    /* Mirror errors and the startup summary to stdout so launcher log views
+     * (which do not capture logcat) always show what happened. */
     (void)lvl;
+    if (prio >= ANDROID_LOG_WARN) {
+        fprintf(stdout, "[PanVKShim] %s\n", buf);
+        fflush(stdout);
+    }
 #endif
 }
 
@@ -97,170 +88,115 @@ static void shim_log(int prio, const char *lvl, const char *fmt, ...)
 
 #define EXPORT __attribute__((visibility("default")))
 
-#define ICD_FILE_NAME "libvulkan_panfrost.so"
-#define ICD_ENV_PATH  "PANVK_ICD_PATH"
+#define ICD_FILE_NAME        "libvulkan_panfrost.so"
+#define LINKERHOOK_FILE_NAME "libpanvk_linkerhook.so"
+#define PATCHED_LOADER_NAME  "libpanvlk.so" /* exact 12-byte length of "libvulkan.so" */
+#define ICD_ENV_PATH         "PANVK_ICD_PATH"
 #define WANTED_ICD_INTERFACE_VERSION 5u
-
-/* ---- Loader/ICD surface structures (mirrors Khronos vk_icd.h) ------------
- * VkIcdWsiPlatform order: MIR, WAYLAND, WIN32, XCB, XLIB, ANDROID, ...
- * so ANDROID == 5 (verified against Vulkan-Headers vk_icd.h). The ICD reads
- * VkIcdSurfaceBase.platform at offset 0 and the ANativeWindow* right after,
- * with normal struct alignment — identical layout to the real header. */
-#define SHIM_ICD_WSI_PLATFORM_ANDROID 5
-
-typedef struct {
-    int platform; /* VkIcdWsiPlatform is an int-sized enum */
-} ShimIcdSurfaceBase;
-
-typedef struct {
-    ShimIcdSurfaceBase base;
-    ANativeWindow *window;
-} ShimIcdSurfaceAndroid;
-
-_Static_assert(sizeof(ShimIcdSurfaceBase) == sizeof(int),
-               "surface base must be int-sized");
-_Static_assert(offsetof(ShimIcdSurfaceAndroid, base) == 0,
-               "surface base must sit at offset 0");
 
 /* ---- State --------------------------------------------------------------- */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static void *g_icd = NULL;
+static void *g_loader = NULL;
+static PFN_vkGetInstanceProcAddr g_loader_gipa = NULL;
+static PFN_vkGetDeviceProcAddr g_loader_gdpa = NULL;
 static PFN_vkGetInstanceProcAddr g_icd_gipa = NULL;
 static PFN_vkVoidFunction (*g_icd_pdpa)(VkInstance, const char *) = NULL;
-static uint32_t g_icd_version = 0;
-static VkExtensionProperties *g_exts = NULL;
-static uint32_t g_ext_count = 0;
-static int g_icd_has_android_surface = 0;
 static int g_trace = PANVK_SHIM_DIAG;
 static int g_prof = PANVK_SHIM_DIAG;
 
-/* Real ICD gdpa, resolved once a valid instance exists. Atomic: read/written
- * from multiple threads. */
 static _Atomic(PFN_vkGetDeviceProcAddr) g_real_gdpa = NULL;
 static _Atomic(VkInstance) g_last_instance = VK_NULL_HANDLE;
 
-typedef VkResult (VKAPI_PTR *PFN_shim_negotiate)(uint32_t *);
+typedef void (*PFN_pass_handles)(void *driver_handle,
+                                 void *real_android_dlopen_ext,
+                                 void *real_android_get_exported_namespace);
+typedef int (*PFN_linkerhook_hits)(void);
 
-static unsigned long long now_ns(void)
+static void split_dir(const char *path, char *dir_out, size_t dir_sz, const char **base_out)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (unsigned long long)ts.tv_sec * 1000000000ULL +
-           (unsigned long long)ts.tv_nsec;
+    snprintf(dir_out, dir_sz, "%s", path);
+    char *slash = strrchr(dir_out, '/');
+    if (slash) {
+        *base_out = strrchr(path, '/') + 1;
+        if (slash == dir_out)
+            slash[1] = '\0';
+        else
+            *slash = '\0';
+    } else {
+        snprintf(dir_out, dir_sz, ".");
+        *base_out = path;
+    }
 }
 
-__attribute__((unused)) static int flag_default_on(const char *name)
+static void resolve_plugin_dir(char *out, size_t n)
 {
-    const char *v = getenv(name);
-    return !(v && v[0] == '0');
+    Dl_info info;
+    if (dladdr((void *)&resolve_plugin_dir, &info) && info.dli_fname) {
+        const char *slash = strrchr(info.dli_fname, '/');
+        if (slash) {
+            snprintf(out, n, "%.*s", (int)(slash - info.dli_fname), info.dli_fname);
+            return;
+        }
+    }
+    snprintf(out, n, ".");
 }
 
-static void resolve_icd_path(char *out, size_t n)
+static void resolve_icd_path(const char *plugin_dir, char *out, size_t n)
 {
     const char *env = getenv(ICD_ENV_PATH);
     if (env && *env) {
         snprintf(out, n, "%s", env);
         return;
     }
-    /* Default: same directory as the shim itself. */
-    Dl_info info;
-    if (dladdr((void *)&resolve_icd_path, &info) && info.dli_fname) {
-        const char *slash = strrchr(info.dli_fname, '/');
-        if (slash) {
-            snprintf(out, n, "%.*s/%s", (int)(slash - info.dli_fname),
-                     info.dli_fname, ICD_FILE_NAME);
-            return;
-        }
-    }
-    snprintf(out, n, "%s", ICD_FILE_NAME);
+    snprintf(out, n, "%s/%s", plugin_dir, ICD_FILE_NAME);
 }
 
-static void build_extension_cache(void)
+static void verify_loader_extensions(int (*hits_fn)(void))
 {
     PFN_vkEnumerateInstanceExtensionProperties fn =
-        (PFN_vkEnumerateInstanceExtensionProperties)g_icd_gipa(
+        (PFN_vkEnumerateInstanceExtensionProperties)g_loader_gipa(
             NULL, "vkEnumerateInstanceExtensionProperties");
     if (!fn) {
-        LOGE("ICD does not resolve vkEnumerateInstanceExtensionProperties");
+        LOGE("system loader does not resolve vkEnumerateInstanceExtensionProperties");
         return;
     }
     uint32_t n = 0;
-    if (fn(NULL, &n, NULL) != VK_SUCCESS) {
-        LOGE("vkEnumerateInstanceExtensionProperties(count) failed");
-        return;
-    }
-    g_exts = calloc((size_t)n + 1, sizeof(*g_exts));
-    if (!g_exts)
-        return;
-    if (fn(NULL, &n, g_exts) < 0) {
-        LOGE("vkEnumerateInstanceExtensionProperties(list) failed");
-        free(g_exts);
-        g_exts = NULL;
-        return;
-    }
-    g_ext_count = n;
+    VkResult r = fn(NULL, &n, NULL);
     int has_surface = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        if (!strcmp(g_exts[i].extensionName, VK_KHR_SURFACE_EXTENSION_NAME))
-            has_surface = 1;
-        if (!strcmp(g_exts[i].extensionName,
-                    VK_KHR_ANDROID_SURFACE_EXTENSION_NAME))
-            g_icd_has_android_surface = 1;
+    int has_android_surface = 0;
+    if (r == VK_SUCCESS && n > 0) {
+        VkExtensionProperties *exts = calloc(n, sizeof(*exts));
+        if (exts) {
+            if (fn(NULL, &n, exts) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < n; i++) {
+                    if (!strcmp(exts[i].extensionName, VK_KHR_SURFACE_EXTENSION_NAME))
+                        has_surface = 1;
+                    else if (!strcmp(exts[i].extensionName, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME))
+                        has_android_surface = 1;
+                }
+            }
+            free(exts);
+        }
     }
-    /* Only advertise android_surface if the ICD understands VK_KHR_surface
-     * (the vkGetPhysicalDeviceSurface* functions belong to it). */
-    if (has_surface && !g_icd_has_android_surface) {
-        VkExtensionProperties *e = &g_exts[g_ext_count++];
-        snprintf(e->extensionName, sizeof(e->extensionName), "%s",
-                 VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
-        e->specVersion = VK_KHR_ANDROID_SURFACE_SPEC_VERSION;
-        LOGI("ICD lacks %s: advertised by the shim",
-             VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
+    int hits = hits_fn ? hits_fn() : -1;
+    LOGI("PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d build=%s",
+         n, has_surface, has_android_surface, hits, PANVK_SHIM_DIAG ? "diag" : "clean");
+#if !PANVK_SHIM_DIAG
+    fprintf(stdout,
+            "[PanVKShim] PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d\n",
+            n, has_surface, has_android_surface, hits);
+    fflush(stdout);
+#endif
+    if (hits == 0) {
+        LOGW("linkerhook was NOT hit yet; verify PanVK (not system driver) is selected on vkCreateInstance");
     }
-    LOGI("instance extensions: ICD=%u advertised=%u ICD-native android_surface=%d",
-         n, g_ext_count, g_icd_has_android_surface);
 }
 
-/* Load the ICD inside a private isolated linker namespace. This is the same
- * mechanism Copper uses for custom Vulkan drivers: the namespace's default
- * search path (/system/lib64:/vendor/lib64:/system_ext/lib64) provides the
- * platform libraries the ICD links against, including those not listed in
- * public.libraries.txt (libc++.so, libhardware.so, libsync.so, libui.so).
- * Falls back to the normal app namespace if namespace creation fails. */
-static void *load_icd(const char *path)
+__attribute__((unused)) static int flag_default_on(const char *name)
 {
-    char dir[PATH_MAX];
-    snprintf(dir, sizeof(dir), "%s", path);
-    char *slash = strrchr(dir, '/');
-    const char *base = path;
-    if (slash) {
-        base = strrchr(path, '/') + 1;
-        if (slash == dir)
-            slash[1] = '\0';
-        else
-            *slash = '\0';
-    } else {
-        snprintf(dir, sizeof(dir), ".");
-    }
-
-    struct android_namespace_t *ns = linker_ns_load(dir, "panvk-plugin-icd");
-    if (ns) {
-        void *h = linker_ns_dlopen(ns, base, RTLD_NOW | RTLD_LOCAL);
-        if (h) {
-            LOGI("PanVK ICD loaded in isolated namespace: %s", path);
-            return h;
-        }
-        LOGW("isolated namespace dlopen(%s) failed: %s; trying default namespace",
-             path, dlerror());
-    }
-
-    void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (h)
-        LOGI("PanVK ICD loaded in default app namespace (isolated namespace unavailable): %s",
-             path);
-    else
-        LOGE("dlopen(%s) failed: %s", path, dlerror());
-    return h;
+    const char *v = getenv(name);
+    return !(v && v[0] == '0');
 }
 
 static void load_once(void)
@@ -272,51 +208,100 @@ static void load_once(void)
     g_trace = 0;
     g_prof = 0;
 #endif
-    char path[PATH_MAX];
-    resolve_icd_path(path, sizeof(path));
-    g_icd = load_icd(path);
-    if (!g_icd)
-        return;
-    g_icd_gipa = (PFN_vkGetInstanceProcAddr)dlsym(g_icd,
-                                                  "vk_icdGetInstanceProcAddr");
-    if (!g_icd_gipa) {
-        LOGE("vk_icdGetInstanceProcAddr not found in %s: %s", path, dlerror());
-        dlclose(g_icd);
-        g_icd = NULL;
+
+    char plugin_dir[PATH_MAX];
+    char icd_path[PATH_MAX];
+    char icd_dir[PATH_MAX];
+    const char *icd_base = NULL;
+
+    resolve_plugin_dir(plugin_dir, sizeof(plugin_dir));
+    resolve_icd_path(plugin_dir, icd_path, sizeof(icd_path));
+    split_dir(icd_path, icd_dir, sizeof(icd_dir), &icd_base);
+
+    struct android_namespace_t *primary_ns = linker_ns_load(plugin_dir, "panvk-primary");
+    if (!primary_ns) {
+        LOGE("failed to create primary linker namespace for %s", plugin_dir);
         return;
     }
 
-    /* Interface negotiation. v7 ICDs may expose this only through gipa. */
-    PFN_shim_negotiate neg = (PFN_shim_negotiate)dlsym(
-        g_icd, "vk_icdNegotiateLoaderICDInterfaceVersion");
-    if (!neg)
-        neg = (PFN_shim_negotiate)g_icd_gipa(
-            NULL, "vk_icdNegotiateLoaderICDInterfaceVersion");
-    if (neg) {
-        uint32_t v = WANTED_ICD_INTERFACE_VERSION;
-        VkResult r = neg(&v);
-        if (r == VK_SUCCESS)
-            g_icd_version = v;
-        else
-            LOGW("ICD interface negotiation failed (VkResult=%d)", (int)r);
+    struct android_namespace_t *driver_ns = linker_ns_load(icd_dir, "panvk-driver");
+    if (!driver_ns) {
+        LOGE("failed to create driver linker namespace for %s", icd_dir);
+        return;
+    }
+
+    /* Grab real libdl / libdl_android symbols BEFORE loading the global linkerhook. */
+    void *dl_android = linker_ns_dlopen(primary_ns, "libdl_android.so", RTLD_LOCAL | RTLD_LAZY);
+    void *real_android_dlopen_ext = (void *)&android_dlopen_ext;
+    void *real_android_get_exported_ns = NULL;
+    if (dl_android) {
+        real_android_get_exported_ns = dlsym(dl_android, "android_get_exported_namespace");
     } else {
-        LOGW("ICD does not expose vk_icdNegotiateLoaderICDInterfaceVersion");
+        LOGW("failed to open libdl_android.so: %s", dlerror());
     }
 
-    /* Physical-device proc fallback (ICD interface v4+). */
+    /* Load the PanVK Android HAL ICD inside its isolated namespace. */
+    g_icd = linker_ns_dlopen(driver_ns, icd_base, RTLD_LOCAL | RTLD_NOW);
+    if (!g_icd) {
+        LOGE("failed to load PanVK ICD (%s): %s", icd_path, dlerror());
+        return;
+    }
+    g_icd_gipa = (PFN_vkGetInstanceProcAddr)dlsym(g_icd, "vk_icdGetInstanceProcAddr");
     g_icd_pdpa = (PFN_vkVoidFunction (*)(VkInstance, const char *))dlsym(
         g_icd, "vk_icdGetPhysicalDeviceProcAddr");
-    if (!g_icd_pdpa)
-        g_icd_pdpa = (PFN_vkVoidFunction (*)(VkInstance, const char *))
-            g_icd_gipa(NULL, "vk_icdGetPhysicalDeviceProcAddr");
+    if (!dlsym(g_icd, "HMI")) {
+        LOGW("PanVK ICD %s does not export HMI; Android HAL loader may reject it", icd_path);
+    }
 
-    LOGI("ICD loaded: %s (negotiated interface v%u, gipa=%p) build=%s trace=%d prof=%d",
-         path, g_icd_version, (void *)g_icd_gipa,
-         PANVK_SHIM_DIAG ? "diag" : "clean", g_trace, g_prof);
-    build_extension_cache();
+    /* Load our global linker hook into panvk-primary so libpanvlk.so picks up
+     * PanVK when it calls android_load_sphal_library("vulkan.*.so"). */
+    void *linkerhook = linker_ns_dlopen(primary_ns, LINKERHOOK_FILE_NAME, RTLD_GLOBAL | RTLD_NOW);
+    if (!linkerhook) {
+        LOGE("failed to load %s from %s: %s", LINKERHOOK_FILE_NAME, plugin_dir, dlerror());
+        return;
+    }
+    PFN_pass_handles pass_handles =
+        (PFN_pass_handles)dlsym(linkerhook, "panvk_linkerhook_pass_handles");
+    PFN_linkerhook_hits hits_fn =
+        (PFN_linkerhook_hits)dlsym(linkerhook, "panvk_linkerhook_hits");
+    if (!pass_handles) {
+        LOGE("panvk_linkerhook_pass_handles not found in %s", LINKERHOOK_FILE_NAME);
+        return;
+    }
+    pass_handles(g_icd, real_android_dlopen_ext, real_android_get_exported_ns);
+
+    /* Load a SONAME-patched copy of /system/lib64/libvulkan.so ("libpanvlk.so")
+     * inside panvk-primary so it does not collide with this shim's SONAME. */
+    const char *tmpdir = getenv("TMPDIR");
+    g_loader = linker_ns_dlopen_unique(primary_ns, tmpdir, "libvulkan.so",
+                                       PATCHED_LOADER_NAME, RTLD_LOCAL | RTLD_NOW);
+    if (!g_loader) {
+        LOGE("failed to load patched system Vulkan loader (%s)", PATCHED_LOADER_NAME);
+        return;
+    }
+
+    g_loader_gipa = (PFN_vkGetInstanceProcAddr)dlsym(g_loader, "vkGetInstanceProcAddr");
+    g_loader_gdpa = (PFN_vkGetDeviceProcAddr)dlsym(g_loader, "vkGetDeviceProcAddr");
+    if (!g_loader_gipa) {
+        LOGE("vkGetInstanceProcAddr missing in %s", PATCHED_LOADER_NAME);
+        g_loader = NULL;
+        return;
+    }
+
+    verify_loader_extensions(hits_fn);
 }
 
-/* ---- TRACE: each requested name, logged once ----------------------------- */
+/* ---- Diagnostics (compiled out when PANVK_SHIM_DIAG=0) ------------------- */
+#if PANVK_SHIM_DIAG
+
+static unsigned long long now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ULL +
+           (unsigned long long)ts.tv_nsec;
+}
+
 #define TRACE_MAX 1024
 static char *g_seen[TRACE_MAX];
 static unsigned g_seen_n = 0;
@@ -349,7 +334,6 @@ static PFN_vkVoidFunction traced(const char *kind, const void *handle,
     return r;
 }
 
-/* ---- PROF: per-call statistics ------------------------------------------- */
 enum {
     ST_SUBMIT, ST_PRESENT, ST_ACQUIRE, ST_WAITFENCE, ST_WAITSEM,
     ST_QWAIT, ST_DWAIT, ST_COUNT
@@ -364,10 +348,9 @@ static Stat g_st[ST_COUNT];
 static atomic_ullong g_frames, g_frame_tot, g_frame_max;
 static atomic_ullong g_last_report, g_last_present;
 
-/* Frame-time histogram: 1ms buckets, last bucket = overflow (>=63ms). */
 #define FT_BUCKETS 64
 static atomic_ullong g_ft_hist[FT_BUCKETS];
-static atomic_ullong g_stutters;      /* frames slower than 33ms */
+static atomic_ullong g_stutters;
 static atomic_ullong g_acq_timeout, g_acq_notready, g_acq_subopt, g_acq_err;
 static atomic_ullong g_present_subopt;
 
@@ -390,10 +373,10 @@ static void record(int idx, unsigned long long dt)
 static void note_acquire_result(VkResult r)
 {
     switch (r) {
-    case VK_TIMEOUT:       atomic_fetch_add(&g_acq_timeout, 1);  break;
-    case VK_NOT_READY:     atomic_fetch_add(&g_acq_notready, 1); break;
-    case VK_SUBOPTIMAL_KHR:atomic_fetch_add(&g_acq_subopt, 1);   break;
-    default: if (r < 0)    atomic_fetch_add(&g_acq_err, 1);      break;
+    case VK_TIMEOUT:        atomic_fetch_add(&g_acq_timeout, 1);  break;
+    case VK_NOT_READY:      atomic_fetch_add(&g_acq_notready, 1); break;
+    case VK_SUBOPTIMAL_KHR: atomic_fetch_add(&g_acq_subopt, 1);   break;
+    default: if (r < 0)     atomic_fetch_add(&g_acq_err, 1);      break;
     }
 }
 
@@ -428,7 +411,6 @@ static void maybe_report(unsigned long long now)
             if (!p50 && cum * 2 >= frames) p50 = b + 1;
             if (!p99 && cum * 100 >= frames * 99) { p99 = b + 1; break; }
         }
-        /* Approx 1% low fps: mean of the worst 1% of frames (bucket centers). */
         unsigned long long k = frames / 100; if (!k) k = 1;
         unsigned long long acc = 0; double sum_ms = 0.0;
         for (int b = FT_BUCKETS - 1; b >= 0 && acc < k; b--) {
@@ -551,9 +533,7 @@ timed_QueuePresentKHR(VkQueue q, const VkPresentInfoKHR *info)
     return r;
 }
 
-/* ---- Result-logging wrappers (diag, always installed) -------------------- */
-static void join_names(char *out, size_t n, uint32_t count,
-                       const char *const *names)
+static void join_names(char *out, size_t n, uint32_t count, const char *const *names)
 {
     size_t o = 0;
     out[0] = 0;
@@ -567,14 +547,27 @@ static void join_names(char *out, size_t n, uint32_t count,
     }
 }
 
-static PFN_vkEnumeratePhysicalDevices real_EnumeratePhysicalDevices;
+static PFN_vkCreateInstance real_CreateInstance;
 static VKAPI_ATTR VkResult VKAPI_CALL
-logged_EnumeratePhysicalDevices(VkInstance inst, uint32_t *pCount,
-                                VkPhysicalDevice *pDevs)
+logged_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
+                      const VkAllocationCallbacks *pAlloc,
+                      VkInstance *pInstance)
 {
-    VkResult r = real_EnumeratePhysicalDevices(inst, pCount, pDevs);
-    LOGI("vkEnumeratePhysicalDevices(%s) -> VkResult=%d count=%u",
-         pDevs ? "list" : "count", (int)r, pCount ? *pCount : 0);
+    VkResult r = real_CreateInstance(pCreateInfo, pAlloc, pInstance);
+    if (r == VK_SUCCESS && pInstance)
+        atomic_store(&g_last_instance, *pInstance);
+    if (pCreateInfo) {
+        char exts[700];
+        join_names(exts, sizeof(exts), pCreateInfo->enabledExtensionCount,
+                   pCreateInfo->ppEnabledExtensionNames);
+        const VkApplicationInfo *ai = pCreateInfo->pApplicationInfo;
+        LOGI("vkCreateInstance -> VkResult=%d app=%s apiVersion=%u.%u.%u extensions(%u)=[%s]",
+             (int)r, ai && ai->pApplicationName ? ai->pApplicationName : "(null)",
+             ai ? VK_API_VERSION_MAJOR(ai->apiVersion) : 0,
+             ai ? VK_API_VERSION_MINOR(ai->apiVersion) : 0,
+             ai ? VK_API_VERSION_PATCH(ai->apiVersion) : 0,
+             pCreateInfo->enabledExtensionCount, exts);
+    }
     return r;
 }
 
@@ -595,13 +588,11 @@ logged_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *pInfo,
 static PFN_vkCreateSwapchainKHR real_CreateSwapchainKHR;
 static VKAPI_ATTR VkResult VKAPI_CALL
 logged_CreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR *pInfo,
-                          const VkAllocationCallbacks *pAlloc,
-                          VkSwapchainKHR *pSc)
+                          const VkAllocationCallbacks *pAlloc, VkSwapchainKHR *pSc)
 {
     VkResult r = real_CreateSwapchainKHR(d, pInfo, pAlloc, pSc);
     if (pInfo)
-        LOGI("vkCreateSwapchainKHR -> VkResult=%d images=%u format=%d "
-             "extent=%ux%u presentMode=%d usage=0x%x",
+        LOGI("vkCreateSwapchainKHR -> VkResult=%d images=%u format=%d extent=%ux%u presentMode=%d usage=0x%x",
              (int)r, pInfo->minImageCount, (int)pInfo->imageFormat,
              pInfo->imageExtent.width, pInfo->imageExtent.height,
              (int)pInfo->presentMode, (unsigned)pInfo->imageUsage);
@@ -613,14 +604,12 @@ logged_CreateSwapchainKHR(VkDevice d, const VkSwapchainCreateInfoKHR *pInfo,
 static PFN_vkGetPhysicalDeviceProperties real_GetPhysicalDeviceProperties;
 static atomic_int g_props_logged;
 static VKAPI_ATTR void VKAPI_CALL
-logged_GetPhysicalDeviceProperties(VkPhysicalDevice pd,
-                                   VkPhysicalDeviceProperties *pProps)
+logged_GetPhysicalDeviceProperties(VkPhysicalDevice pd, VkPhysicalDeviceProperties *pProps)
 {
     real_GetPhysicalDeviceProperties(pd, pProps);
     if (pProps && atomic_exchange(&g_props_logged, 1) == 0) {
         uint32_t dv = pProps->driverVersion;
-        LOGI("ICD device: name=%s api=%u.%u.%u driverVersion=0x%08x (%u.%u.%u) "
-             "vendorID=0x%x",
+        LOGI("ICD device: name=%s api=%u.%u.%u driverVersion=0x%08x (%u.%u.%u) vendorID=0x%x",
              pProps->deviceName,
              VK_API_VERSION_MAJOR(pProps->apiVersion),
              VK_API_VERSION_MINOR(pProps->apiVersion),
@@ -630,65 +619,15 @@ logged_GetPhysicalDeviceProperties(VkPhysicalDevice pd,
     }
 }
 
-/* ---- Correctness wrapper: installed in EVERY build ----------------------- */
-static PFN_vkDestroyInstance real_DestroyInstance;
-
-/* ---- Surface registry (shim-created surfaces only) ----------------------- */
-#define SURF_MAX 32
-typedef struct {
-    VkSurfaceKHR handle;
-    VkInstance instance;
-    ANativeWindow *window;
-} ShimSurface;
-static ShimSurface g_surfaces[SURF_MAX];
-static pthread_mutex_t g_surf_mu = PTHREAD_MUTEX_INITIALIZER;
-
-static void surfaces_purge_instance(VkInstance instance)
-{
-    pthread_mutex_lock(&g_surf_mu);
-    for (int i = 0; i < SURF_MAX; i++) {
-        if (g_surfaces[i].handle != VK_NULL_HANDLE &&
-            g_surfaces[i].instance == instance) {
-            if (g_surfaces[i].window)
-                ANativeWindow_release(g_surfaces[i].window);
-            free((void *)(uintptr_t)g_surfaces[i].handle);
-            g_surfaces[i].handle = VK_NULL_HANDLE;
-            g_surfaces[i].instance = VK_NULL_HANDLE;
-            g_surfaces[i].window = NULL;
-        }
-    }
-    pthread_mutex_unlock(&g_surf_mu);
-}
-
-static VKAPI_ATTR void VKAPI_CALL
-wrapped_DestroyInstance(VkInstance instance, const VkAllocationCallbacks *pAlloc)
-{
-    if (instance != VK_NULL_HANDLE) {
-        surfaces_purge_instance(instance);
-        VkInstance expected = instance;
-        if (atomic_compare_exchange_strong(&g_last_instance, &expected,
-                                           VK_NULL_HANDLE))
-            atomic_store(&g_real_gdpa, NULL);
-    }
-    if (real_DestroyInstance)
-        real_DestroyInstance(instance, pAlloc);
-}
-
-/* ---- Wrapper table -------------------------------------------------------- */
 typedef struct {
     const char *name;
     void *real;
     PFN_vkVoidFunction wrapper;
-    int always;      /* diag: install even when PROF is off */
-    int correctness; /* install in every build, ignores diag gate */
+    int always;
 } WrapEnt;
 
-#define W(n, always_) \
-    {"vk" #n, (void **)&real_##n, (PFN_vkVoidFunction)timed_##n, always_, 0}
-#define WL(n) \
-    {"vk" #n, (void **)&real_##n, (PFN_vkVoidFunction)logged_##n, 1, 0}
-#define WC(n) \
-    {"vk" #n, (void **)&real_##n, (PFN_vkVoidFunction)wrapped_##n, 1, 1}
+#define W(n, always_) {"vk" #n, (void **)&real_##n, (PFN_vkVoidFunction)timed_##n, always_}
+#define WL(n)         {"vk" #n, (void **)&real_##n, (PFN_vkVoidFunction)logged_##n, 1}
 
 static const WrapEnt g_wraps[] = {
     W(QueueSubmit, 0),         W(QueueSubmit2, 0),
@@ -697,9 +636,8 @@ static const WrapEnt g_wraps[] = {
     W(WaitForFences, 0),       W(WaitSemaphores, 0),
     W(WaitSemaphoresKHR, 0),   W(QueueWaitIdle, 0),
     W(DeviceWaitIdle, 0),
-    WL(EnumeratePhysicalDevices), WL(CreateDevice),
-    WL(CreateSwapchainKHR),       WL(GetPhysicalDeviceProperties),
-    WC(DestroyInstance),
+    WL(CreateInstance),        WL(CreateDevice),
+    WL(CreateSwapchainKHR),    WL(GetPhysicalDeviceProperties),
 };
 
 static PFN_vkVoidFunction maybe_wrap(const char *name, PFN_vkVoidFunction real)
@@ -709,180 +647,46 @@ static PFN_vkVoidFunction maybe_wrap(const char *name, PFN_vkVoidFunction real)
     for (size_t i = 0; i < sizeof(g_wraps) / sizeof(g_wraps[0]); i++) {
         if (strcmp(g_wraps[i].name, name))
             continue;
-        if (!g_wraps[i].correctness) {
-            if (!PANVK_SHIM_DIAG)
-                return real;
-            if (!g_wraps[i].always && !g_prof)
-                return real;
-        }
+        if (!g_wraps[i].always && !g_prof)
+            return real;
         *(void **)g_wraps[i].real = (void *)real;
         return g_wraps[i].wrapper;
     }
     return real;
 }
 
-/* ---- Functions the shim implements instead of the loader ----------------- */
-static VKAPI_ATTR VkResult VKAPI_CALL
-shim_EnumerateInstanceLayerProperties(uint32_t *pCount, VkLayerProperties *pProps)
+#else /* !PANVK_SHIM_DIAG */
+
+static inline PFN_vkVoidFunction traced(const char *kind, const void *handle,
+                                        const char *name, PFN_vkVoidFunction r)
 {
-    (void)pProps;
-    if (!pCount)
-        return VK_ERROR_INITIALIZATION_FAILED;
-    *pCount = 0;
-    return VK_SUCCESS;
-}
-
-static VKAPI_ATTR VkResult VKAPI_CALL
-shim_EnumerateInstanceExtensionProperties(const char *pLayerName,
-                                          uint32_t *pCount,
-                                          VkExtensionProperties *pProps)
-{
-    if (pLayerName)
-        return VK_ERROR_LAYER_NOT_PRESENT;
-    if (!pCount || !g_exts)
-        return VK_ERROR_INITIALIZATION_FAILED;
-    if (!pProps) {
-        *pCount = g_ext_count;
-        return VK_SUCCESS;
-    }
-    uint32_t n = *pCount < g_ext_count ? *pCount : g_ext_count;
-    memcpy(pProps, g_exts, (size_t)n * sizeof(*g_exts));
-    *pCount = n;
-    return n < g_ext_count ? VK_INCOMPLETE : VK_SUCCESS;
-}
-
-static VKAPI_ATTR VkResult VKAPI_CALL
-shim_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
-                    const VkAllocationCallbacks *pAllocator,
-                    VkInstance *pInstance)
-{
-    PFN_vkCreateInstance real =
-        (PFN_vkCreateInstance)g_icd_gipa(NULL, "vkCreateInstance");
-    if (!real)
-        return VK_ERROR_INITIALIZATION_FAILED;
-
-    VkResult r;
-    if (g_icd_has_android_surface || !pCreateInfo ||
-        pCreateInfo->enabledExtensionCount == 0) {
-        r = real(pCreateInfo, pAllocator, pInstance);
-    } else {
-        /* ICD does not know VK_KHR_android_surface: strip it. */
-        const char **names =
-            malloc((size_t)pCreateInfo->enabledExtensionCount * sizeof(char *));
-        if (!names)
-            return VK_ERROR_OUT_OF_HOST_MEMORY;
-        uint32_t n = 0;
-        for (uint32_t i = 0; i < pCreateInfo->enabledExtensionCount; i++) {
-            const char *name = pCreateInfo->ppEnabledExtensionNames[i];
-            if (strcmp(name, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME) != 0)
-                names[n++] = name;
-        }
-        VkInstanceCreateInfo copy = *pCreateInfo;
-        copy.enabledExtensionCount = n;
-        copy.ppEnabledExtensionNames = names;
-        r = real(&copy, pAllocator, pInstance);
-        free(names);
-    }
-    if (r == VK_SUCCESS && pInstance)
-        atomic_store(&g_last_instance, *pInstance);
-
-    if (PANVK_SHIM_DIAG && pCreateInfo) {
-        char exts[700];
-        join_names(exts, sizeof(exts), pCreateInfo->enabledExtensionCount,
-                   pCreateInfo->ppEnabledExtensionNames);
-        const VkApplicationInfo *ai = pCreateInfo->pApplicationInfo;
-        LOGI("vkCreateInstance -> VkResult=%d app=%s apiVersion=%u.%u.%u "
-             "extensions(%u)=[%s]",
-             (int)r, ai && ai->pApplicationName ? ai->pApplicationName : "(null)",
-             ai ? VK_API_VERSION_MAJOR(ai->apiVersion) : 0,
-             ai ? VK_API_VERSION_MINOR(ai->apiVersion) : 0,
-             ai ? VK_API_VERSION_PATCH(ai->apiVersion) : 0,
-             pCreateInfo->enabledExtensionCount, exts);
-    }
+    (void)kind; (void)handle; (void)name;
     return r;
 }
 
-static VKAPI_ATTR VkResult VKAPI_CALL
-shim_CreateAndroidSurfaceKHR(VkInstance instance,
-                             const VkAndroidSurfaceCreateInfoKHR *pCreateInfo,
-                             const VkAllocationCallbacks *pAllocator,
-                             VkSurfaceKHR *pSurface)
+static inline PFN_vkVoidFunction maybe_wrap(const char *name, PFN_vkVoidFunction real)
 {
-    (void)pAllocator;
-    if (!pCreateInfo || !pCreateInfo->window || !pSurface) {
-        LOGE("vkCreateAndroidSurfaceKHR: invalid arguments");
-        return VK_ERROR_INITIALIZATION_FAILED;
-    }
-    ShimIcdSurfaceAndroid *s = calloc(1, sizeof(*s));
-    if (!s)
-        return VK_ERROR_OUT_OF_HOST_MEMORY;
-    s->base.platform = SHIM_ICD_WSI_PLATFORM_ANDROID;
-    s->window = pCreateInfo->window;
-    /* Hold a reference for the surface lifetime (the ICD's own surface path
-     * would do this; we bypass it, so the shim must). */
-    ANativeWindow_acquire(s->window);
-
-    pthread_mutex_lock(&g_surf_mu);
-    int slot = -1;
-    for (int i = 0; i < SURF_MAX; i++)
-        if (g_surfaces[i].handle == VK_NULL_HANDLE) { slot = i; break; }
-    if (slot >= 0) {
-        g_surfaces[slot].handle = (VkSurfaceKHR)(uintptr_t)s;
-        g_surfaces[slot].instance = instance;
-        g_surfaces[slot].window = s->window;
-    }
-    pthread_mutex_unlock(&g_surf_mu);
-
-    if (slot < 0) {
-        ANativeWindow_release(s->window);
-        free(s);
-        LOGE("vkCreateAndroidSurfaceKHR: surface registry full");
-        return VK_ERROR_OUT_OF_HOST_MEMORY;
-    }
-    *pSurface = (VkSurfaceKHR)(uintptr_t)s;
-    if (PANVK_SHIM_DIAG)
-        LOGI("vkCreateAndroidSurfaceKHR -> ok window=%p", (void *)s->window);
-    return VK_SUCCESS;
+    (void)name;
+    return real;
 }
 
+#endif /* PANVK_SHIM_DIAG */
+
+/* ---- Correctness wrapper: reset cached gdpa on vkDestroyInstance --------- */
+static PFN_vkDestroyInstance real_DestroyInstance;
 static VKAPI_ATTR void VKAPI_CALL
-shim_DestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface,
-                       const VkAllocationCallbacks *pAllocator)
+wrapped_DestroyInstance(VkInstance instance, const VkAllocationCallbacks *pAlloc)
 {
-    if (surface == VK_NULL_HANDLE)
-        return;
-    ANativeWindow *window = NULL;
-    int found = 0;
-    pthread_mutex_lock(&g_surf_mu);
-    for (int i = 0; i < SURF_MAX; i++) {
-        if (g_surfaces[i].handle == surface) {
-            window = g_surfaces[i].window;
-            g_surfaces[i].handle = VK_NULL_HANDLE;
-            g_surfaces[i].instance = VK_NULL_HANDLE;
-            g_surfaces[i].window = NULL;
-            found = 1;
-            break;
-        }
+    if (instance != VK_NULL_HANDLE) {
+        VkInstance expected = instance;
+        if (atomic_compare_exchange_strong(&g_last_instance, &expected, VK_NULL_HANDLE))
+            atomic_store(&g_real_gdpa, NULL);
     }
-    pthread_mutex_unlock(&g_surf_mu);
-
-    if (found) {
-        if (window)
-            ANativeWindow_release(window);
-        free((void *)(uintptr_t)surface);
-        return;
-    }
-    /* Not shim-created: forward to the ICD if it can destroy surfaces. */
-    PFN_vkDestroySurfaceKHR real =
-        (PFN_vkDestroySurfaceKHR)g_icd_gipa(instance, "vkDestroySurfaceKHR");
-    if (real)
-        real(instance, surface, pAllocator);
-    else
-        LOGW("vkDestroySurfaceKHR: foreign surface %p, ICD has no destroyer",
-             (void *)(uintptr_t)surface);
+    if (real_DestroyInstance)
+        real_DestroyInstance(instance, pAlloc);
 }
 
-/* ---- Exported symbols ----------------------------------------------------- */
+/* ---- Exported loader entry points ---------------------------------------- */
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 vkGetDeviceProcAddr(VkDevice device, const char *pName);
 
@@ -890,76 +694,56 @@ EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 vkGetInstanceProcAddr(VkInstance instance, const char *pName)
 {
     pthread_once(&g_once, load_once);
-    if (!g_icd_gipa || !pName)
+    if (!g_loader_gipa || !pName)
         return NULL;
     if (instance != VK_NULL_HANDLE &&
         atomic_load(&g_last_instance) == VK_NULL_HANDLE)
         atomic_store(&g_last_instance, instance);
 
-#define MAP(name, fn)                                                          \
-    do {                                                                       \
-        if (!strcmp(pName, name))                                              \
-            return traced("gipa", instance, name, (PFN_vkVoidFunction)(fn));   \
-    } while (0)
+    if (!strcmp(pName, "vkGetInstanceProcAddr"))
+        return traced("gipa", instance, pName, (PFN_vkVoidFunction)vkGetInstanceProcAddr);
+    if (!strcmp(pName, "vkGetDeviceProcAddr"))
+        return traced("gipa", instance, pName, (PFN_vkVoidFunction)vkGetDeviceProcAddr);
 
-    MAP("vkGetInstanceProcAddr", vkGetInstanceProcAddr);
-    MAP("vkGetDeviceProcAddr", vkGetDeviceProcAddr);
-    MAP("vkEnumerateInstanceLayerProperties",
-        shim_EnumerateInstanceLayerProperties);
-    MAP("vkEnumerateInstanceExtensionProperties",
-        shim_EnumerateInstanceExtensionProperties);
-    MAP("vkCreateInstance", shim_CreateInstance);
-    if (!g_icd_has_android_surface) {
-        MAP("vkCreateAndroidSurfaceKHR", shim_CreateAndroidSurfaceKHR);
-        MAP("vkDestroySurfaceKHR", shim_DestroySurfaceKHR);
+    PFN_vkVoidFunction r = g_loader_gipa(instance, pName);
+    if (!strcmp(pName, "vkDestroyInstance") && r) {
+        real_DestroyInstance = (PFN_vkDestroyInstance)r;
+        return traced("gipa", instance, pName, (PFN_vkVoidFunction)wrapped_DestroyInstance);
     }
-#undef MAP
-
-    PFN_vkVoidFunction r = g_icd_gipa(instance, pName);
-    /* v4+ ICDs route unknown instance-level extension functions here. */
-    if (!r && instance != VK_NULL_HANDLE && g_icd_pdpa)
-        r = g_icd_pdpa(instance, pName);
     r = maybe_wrap(pName, r);
     return traced("gipa", instance, pName, r);
 }
 
-/* Zink (upstream Mesa) dlsym's vkGetDeviceProcAddr on the same handle and
- * aborts with "ZINK: failed to get proc address" if it is missing. The ICD
- * does not export it; resolve it through a valid instance. */
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 vkGetDeviceProcAddr(VkDevice device, const char *pName)
 {
     pthread_once(&g_once, load_once);
-    if (!g_icd_gipa || !pName)
+    if (!g_loader_gipa || !pName)
         return NULL;
     if (!strcmp(pName, "vkGetDeviceProcAddr"))
-        return traced("gdpa", device, pName,
-                      (PFN_vkVoidFunction)vkGetDeviceProcAddr);
+        return traced("gdpa", device, pName, (PFN_vkVoidFunction)vkGetDeviceProcAddr);
 
-    PFN_vkGetDeviceProcAddr real = atomic_load(&g_real_gdpa);
+    PFN_vkGetDeviceProcAddr real = g_loader_gdpa;
     if (!real) {
-        VkInstance inst = atomic_load(&g_last_instance);
-        if (inst != VK_NULL_HANDLE) {
-            real = (PFN_vkGetDeviceProcAddr)g_icd_gipa(inst,
-                                                       "vkGetDeviceProcAddr");
-            if (real)
-                atomic_store(&g_real_gdpa, real);
+        real = atomic_load(&g_real_gdpa);
+        if (!real) {
+            VkInstance inst = atomic_load(&g_last_instance);
+            if (inst != VK_NULL_HANDLE) {
+                real = (PFN_vkGetDeviceProcAddr)g_loader_gipa(inst, "vkGetDeviceProcAddr");
+                if (real)
+                    atomic_store(&g_real_gdpa, real);
+            }
         }
     }
-    if (!real) {
-        if (g_trace && first_time("gdpa-noreal", pName))
-            LOGW("vkGetDeviceProcAddr(%s): ICD has no instance yet", pName);
+    if (!real)
         return NULL;
-    }
     PFN_vkVoidFunction r = real(device, pName);
     r = maybe_wrap(pName, r);
     return traced("gdpa", device, pName, r);
 }
 
-/* ---- ICD entry points ------------------------------------------------------
- * Export the same interface as the bundled ICD so this library can also be
- * loaded directly as an ICD (e.g. by an external Vulkan loader). All calls
- * forward to the real PanVK ICD through the shim. */
+/* ---- Exported ICD entry points (forward to PanVK directly) --------------- */
+typedef VkResult (VKAPI_PTR *PFN_shim_negotiate)(uint32_t *);
 
 EXPORT VKAPI_ATTR VkResult VKAPI_CALL
 vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t *pSupportedVersion)
@@ -967,8 +751,10 @@ vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t *pSupportedVersion)
     pthread_once(&g_once, load_once);
     if (!pSupportedVersion || !g_icd)
         return VK_ERROR_INITIALIZATION_FAILED;
-    LOGI("vk_icdNegotiateLoaderICDInterfaceVersion: requested v%u",
-         *pSupportedVersion);
+    PFN_shim_negotiate neg = (PFN_shim_negotiate)dlsym(
+        g_icd, "vk_icdNegotiateLoaderICDInterfaceVersion");
+    if (neg)
+        return neg(pSupportedVersion);
     if (*pSupportedVersion > WANTED_ICD_INTERFACE_VERSION)
         *pSupportedVersion = WANTED_ICD_INTERFACE_VERSION;
     return VK_SUCCESS;
@@ -977,14 +763,17 @@ vk_icdNegotiateLoaderICDInterfaceVersion(uint32_t *pSupportedVersion)
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 vk_icdGetInstanceProcAddr(VkInstance instance, const char *pName)
 {
-    return vkGetInstanceProcAddr(instance, pName);
+    pthread_once(&g_once, load_once);
+    if (!g_icd_gipa || !pName)
+        return NULL;
+    return g_icd_gipa(instance, pName);
 }
 
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 vk_icdGetPhysicalDeviceProcAddr(VkInstance instance, const char *pName)
 {
     pthread_once(&g_once, load_once);
-    if (!g_icd || !pName || !g_icd_pdpa)
+    if (!g_icd_pdpa || !pName)
         return NULL;
     return g_icd_pdpa(instance, pName);
 }

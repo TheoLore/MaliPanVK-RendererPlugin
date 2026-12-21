@@ -112,9 +112,9 @@ jobs:
           fi
           mkdir -p dist
           if [ "$SHIM_DIAG" = "1" ]; then
-            cp "$APK_IN" dist/MaliPanVK-RendererPlugin-1.0.0-diag.apk
+            cp "$APK_IN" dist/MaliPanVK-RendererPlugin-1.0.1-diag.apk
           else
-            cp "$APK_IN" dist/MaliPanVK-RendererPlugin-1.0.0.apk
+            cp "$APK_IN" dist/MaliPanVK-RendererPlugin-1.0.1.apk
           fi
           ls -lh dist
 
