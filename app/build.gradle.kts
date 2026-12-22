@@ -35,8 +35,8 @@ android {
         applicationId = "io.github.theolore.malipanvk"
         minSdk = 31
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         // Mali-only, 64-bit ARM devices.
         ndk {

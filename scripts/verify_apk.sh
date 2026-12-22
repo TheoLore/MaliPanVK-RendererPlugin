@@ -116,7 +116,7 @@ def badging_has(pattern, label):
     if not re.search(pattern, badging, re.M):
         errors.append(f"badging: missing {label} (pattern {pattern!r})")
 
-badging_has(r"^package: name='io\.github\.theolore\.malipanvk' versionCode='2' versionName='1\.0\.1'", "package/version")
+badging_has(r"^package: name='io\.github\.theolore\.malipanvk' versionCode='3' versionName='1\.0\.2'", "package/version")
 badging_has(r"^sdkVersion:'31'$", "minSdk 31")
 badging_has(r"^targetSdkVersion:'34'$", "targetSdk 34")
 m = re.search(r"^native-code:\s*(.*)$", badging, re.M)
@@ -254,6 +254,8 @@ if extra:
 
 # --- shim build kind ---
 shim_bin = open(os.path.join(libdir, "libvulkan.so"), "rb").read()
+if b"pan_force_enable_shader_atomics" not in shim_bin:
+    errors.append("libvulkan.so: shader atomics override option string missing")
 has_trace = b"PANVK_SHIM_TRACE" in shim_bin
 has_prof = b"PANVK_SHIM_PROF" in shim_bin
 if expect_diag == "1":

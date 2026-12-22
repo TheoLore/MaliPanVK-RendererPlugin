@@ -36,6 +36,7 @@
 #include <android/dlext.h>
 #include <android/log.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -92,6 +93,7 @@ static void shim_log(int prio, const char *lvl, const char *fmt, ...)
 #define LINKERHOOK_FILE_NAME "libpanvk_linkerhook.so"
 #define PATCHED_LOADER_NAME  "libpanvlk.so" /* exact 12-byte length of "libvulkan.so" */
 #define ICD_ENV_PATH         "PANVK_ICD_PATH"
+#define SHADER_ATOMICS_ENV   "pan_force_enable_shader_atomics"
 #define WANTED_ICD_INTERFACE_VERSION 5u
 
 /* ---- State --------------------------------------------------------------- */
@@ -104,6 +106,7 @@ static PFN_vkGetInstanceProcAddr g_icd_gipa = NULL;
 static PFN_vkVoidFunction (*g_icd_pdpa)(VkInstance, const char *) = NULL;
 static int g_trace = PANVK_SHIM_DIAG;
 static int g_prof = PANVK_SHIM_DIAG;
+static int g_shader_atomics_override = 0;
 
 static _Atomic(PFN_vkGetDeviceProcAddr) g_real_gdpa = NULL;
 static _Atomic(VkInstance) g_last_instance = VK_NULL_HANDLE;
@@ -180,12 +183,13 @@ static void verify_loader_extensions(int (*hits_fn)(void))
         }
     }
     int hits = hits_fn ? hits_fn() : -1;
-    LOGI("PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d build=%s",
-         n, has_surface, has_android_surface, hits, PANVK_SHIM_DIAG ? "diag" : "clean");
+    LOGI("PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d build=%s",
+         n, has_surface, has_android_surface, hits, g_shader_atomics_override,
+         PANVK_SHIM_DIAG ? "diag" : "clean");
 #if !PANVK_SHIM_DIAG
     fprintf(stdout,
-            "[PanVKShim] PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d\n",
-            n, has_surface, has_android_surface, hits);
+            "[PanVKShim] PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d\n",
+            n, has_surface, has_android_surface, hits, g_shader_atomics_override);
     fflush(stdout);
 #endif
     if (hits == 0) {
@@ -199,8 +203,36 @@ __attribute__((unused)) static int flag_default_on(const char *name)
     return !(v && v[0] == '0');
 }
 
+/* PanVK reports vertexPipelineStoresAndAtomics=false on PAN_ARCH 9..12
+ * (Mali-G57/G68/G77/G78/G310/G610/G615/G620/G710/G715/G720) because those
+ * GPUs may run vertex shaders for vertices a draw does not reference. Minecraft
+ * with Iris requires this feature, so enable Mesa's drirc override before
+ * PanVK creates its instance. Set pan_force_enable_shader_atomics=false to opt
+ * out. */
+static int enable_shader_atomics_override(void)
+{
+    const char *v = getenv(SHADER_ATOMICS_ENV);
+    if (v && v[0]) {
+        if (!strcmp(v, "true"))
+            return 1;
+        if (!strcmp(v, "false"))
+            return 0;
+        LOGW("%s=%s is not \"true\" or \"false\"; leaving it unchanged",
+             SHADER_ATOMICS_ENV, v);
+        return 0;
+    }
+    if (setenv(SHADER_ATOMICS_ENV, "true", 1) != 0) {
+        LOGW("setenv(%s=true) failed: %s", SHADER_ATOMICS_ENV, strerror(errno));
+        return 0;
+    }
+    return 1;
+}
+
 static void load_once(void)
 {
+    /* Must run before panvk_CreateInstance parses its drirc options. */
+    g_shader_atomics_override = enable_shader_atomics_override();
+
 #if PANVK_SHIM_DIAG
     g_trace = flag_default_on("PANVK_SHIM_TRACE");
     g_prof = flag_default_on("PANVK_SHIM_PROF");

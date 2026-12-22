@@ -10,7 +10,7 @@ The plugin talks to the stock Android Arm kbase driver (`/dev/mali0`). No root, 
 
 Grab the signed APK from the [latest release](../../releases/latest):
 
-- `MaliPanVK-RendererPlugin-1.0.0.apk` — clean release build (`PANVK_SHIM_DIAG=0`)
+- `MaliPanVK-RendererPlugin-1.0.2.apk` — clean release build (`PANVK_SHIM_DIAG=0`)
 - Diagnostic builds are produced on demand from the GitHub Actions workflow (`shim_diag=true`) and are not attached to releases.
 
 ## Requirements
@@ -27,7 +27,7 @@ Grab the signed APK from the [latest release](../../releases/latest):
 
 ## Installation and setup
 
-1. Download and install `MaliPanVK-RendererPlugin-1.0.0.apk` on the device. Open **Mali PanVK Renderer** once; the device check screen reports the Android version, ABI, SoC and whether `/dev/mali0` is present.
+1. Download and install `MaliPanVK-RendererPlugin-1.0.2.apk` on the device. Open **Mali PanVK Renderer** once; the device check screen reports the Android version, ABI, SoC and whether `/dev/mali0` is present.
 2. Open **Copper Launcher → Settings → Video and renderer → Renderer** and select **Mali PanVK (Vulkan)** (it appears as `Mali PanVK (Vulkan) (from plugin <app label>)`).
 3. On the same settings screen, set **Vulkan Driver → System driver**. Do not choose Turnip, the built-in driver, or another custom driver: this plugin replaces the `libvulkan.so` handle of the game with its own shim, which only happens on the system-driver path.
 4. Edit the Minecraft instance → **Graphics backend → Vulkan**. For Minecraft 26.2+, Copper writes `preferredGraphicsBackend:vulkan` into `options.txt`.
@@ -36,12 +36,13 @@ Grab the signed APK from the [latest release](../../releases/latest):
 
 ### What you should see in logcat
 
-Filter by `PanVKShim`:
+Filter by `PanVKShim`. On a clean release build the shim logs errors and one startup summary line, and mirrors them to stdout so launcher log views show them too:
 
 ```text
-I PanVKShim: ICD loaded: /data/app/.../lib/arm64/libvulkan_panfrost.so (negotiated interface v5, gipa=0x..., build=clean trace=0 prof=0)
-I PanVKShim: instance extensions: ICD=... advertised=... ICD-native android_surface=1
+[PanVKShim] PanVK loader ready: ext_count=15 VK_KHR_surface=1 VK_KHR_android_surface=1 linkerhook_hits=1 atomics_override=1
 ```
+
+`atomics_override=1` confirms the shim enabled `pan_force_enable_shader_atomics` before PanVK created its instance (see below).
 
 If the plugin was found but `setupRenderer()` failed, Copper silently falls back to GL4ES. Check `PluginRenderSpec`, `MojoExec`, `GameRenderer` and `PanVKShim` in logcat.
 
@@ -50,6 +51,7 @@ If the plugin was found but `setupRenderer()` failed, Copper silently falls back
 | File in `lib/arm64-v8a/` | Purpose |
 | --- | --- |
 | `libvulkan.so` | Loader shim (SONAME `libvulkan.so`). Exports `vkGetInstanceProcAddr`, `vkGetDeviceProcAddr` and the three `vk_icd*` entry points. Preloaded by Copper via `DLOPEN=libvulkan.so`. Loads the bundled PanVK ICD inside a private isolated linker namespace and provides the minimal loader job: ICD negotiation, layer/extension enumeration, instance creation and (when needed) the `VK_KHR_android_surface` path. |
+| `libpanvk_linkerhook.so` | `DF_1_GLOBAL` hook loaded into the loader namespace so the patched system `libvulkan.so` loads the bundled PanVK ICD instead of the vendor Vulkan HAL. |
 | `libvulkan_panfrost.so` | Upstream PanVK ICD from [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) release **v1.7.0** (Mesa `27.0.0-devel`, `git-f43437501d`, Vulkan 1.3.370, packageVersion 14, minApi 31). SHA-256: `7ec4ffa9cfd141f3e38f9b1999a9ed8e17d4acce4fa0cce88edb1567fe926482`. |
 | `libGLMojo.so` | Placeholder library with no OpenGL symbols. Copper's V1 metadata format requires a `libGl:libEgl` pair and checks that the GL file exists; the Vulkan renderer never calls it. |
 
@@ -77,6 +79,14 @@ maxMCVer    =
 6. The shim negotiates ICD interface v5, caches the ICD's instance extensions, forwards loader entry points to the ICD, and handles surface creation/lifetime for ICDs that lack native `VK_KHR_android_surface` support. These correctness wrappers (surface registry with `ANativeWindow` acquire/release, `vkDestroyInstance` state reset) are active in every build.
 
 `TMPDIR` is already set to Copper's cache directory by `JavaRunner` before the first shim call, so PanVK's disk shader cache lives in app-private storage automatically.
+
+### Minecraft/Iris feature requirement on Valhall GPUs
+
+Minecraft with Iris requires `VkPhysicalDeviceFeatures2.vertexPipelineStoresAndAtomics` (Iris adds it to its required feature set). PanVK reports that feature as unsupported on `PAN_ARCH` 9–12 — Mali-G57, G68, G77, G78, G310, G610, G615, G620, G710, G715 and G720 — because those GPUs may run vertex shaders for vertices a draw does not reference.
+
+Before creating the PanVK instance, the shim sets Mesa's drirc option `pan_force_enable_shader_atomics=true` (only if the variable is not already set). This makes PanVK expose the feature so Minecraft and Iris can initialize. The override is shown as `atomics_override=1` in the startup summary line. Set `pan_force_enable_shader_atomics=false` in the instance environment to disable it; Minecraft with Iris will then reject PanVK on these GPUs.
+
+Caveat: this is a Mesa debug option. Shader packs that actually perform storage image or buffer writes in the vertex shader can produce incorrect results on these GPUs because unused vertices may still run the vertex shader. Vanilla Minecraft and shader packs that do not use vertex-stage stores are unaffected.
 
 ## Supported Mali GPUs
 
@@ -106,6 +116,7 @@ These can be added to Copper's per-instance custom environment variables (or equ
 | `MESA_SHADER_CACHE_DISABLE=true` | Disable PanVK's disk shader cache. |
 | `PANVK_DEBUG=startup` | PanVK startup diagnostics in logcat. |
 | `PANVK_ICD_PATH=/absolute/path/libvulkan_panfrost.so` | Shim-only: load the ICD from another path (debugging). |
+| `pan_force_enable_shader_atomics=true\|false` | Mesa drirc option that enables `vertexPipelineStoresAndAtomics` on Valhall/5th-gen GPUs. The shim sets it to `true` when unset so Minecraft with Iris can initialize; set it to `false` to opt out. Mesa only accepts the exact strings `true` and `false`. |
 
 ## Diagnostics
 
@@ -124,7 +135,9 @@ Diagnostic builds set `PANVK_SHIM_DIAG=1` (trigger the workflow manually with `s
 | --- | --- |
 | Plugin not listed in Copper | Install the APK normally, open it once, and re-open Copper's Video and renderer settings. Requires an arm64 device on Android 12+. |
 | Game falls back to GL4ES / OpenGL | Confirm **Renderer = Mali PanVK (Vulkan)** and **Vulkan Driver = System driver**. Check logcat for `PanVKShim` errors such as `dlopen(...libvulkan_panfrost.so) failed` or `Failed to preload plugin library libvulkan.so`. |
-| Crash or Vulkan initialisation error | Make sure Minecraft 26.2+ is set to the **Vulkan** graphics backend. Update to the latest release APK. When reporting an issue, attach logcat with the diagnostic build (`PanVK_SHIM_TRACE`/`PANVK_SHIM_PROF`). |
+| Crash or Vulkan initialisation error | Make sure Minecraft 26.2+ is set to the **Vulkan** graphics backend. Update to the latest release APK. When reporting an issue, attach logcat with the diagnostic build (`PANVK_SHIM_TRACE`/`PANVK_SHIM_PROF`). |
+| `does not support required features ... missing: [VkPhysicalDeviceFeatures2.vertexPipelineStoresAndAtomics]` | Confirm the startup line shows `atomics_override=1` and that `pan_force_enable_shader_atomics` is not set to `false` (or an invalid value) in the instance environment. This feature is required by Minecraft with Iris on Valhall GPUs; the shim enables it automatically. |
+| `Failed to create window for OpenGL context: Couldn't find matching EGL config` / `WindowInitFailed` | This is the OpenGL fallback failing after the Vulkan backend was rejected. Fix the Vulkan rejection (see the row above); the plugin has no OpenGL/EGL renderer. |
 | `vk_icdGetInstanceProcAddr not found` | The extracted `libvulkan_panfrost.so` is missing or corrupted: reinstall the APK and verify `/data/app/.../io.github.theolore.malipanvk-.../lib/arm64/libvulkan_panfrost.so` exists. |
 | Device check says `/dev/mali0` not found | The device does not expose the stock Arm kbase device node; this plugin cannot run on it. |
 | Low FPS | Reduce resolution scale/render distance, try `PANVK_BC7_COMPACT=1`, close background apps, and keep ~600 MB heap on 4 GB devices. |
@@ -152,7 +165,7 @@ Every CI build runs `scripts/verify_apk.sh`, which checks:
 
 - APK signature (`apksigner verify`)
 - Manifest metadata (`fclPlugin`, `des`, `renderer`, `pojavEnv`, `boatEnv`, `minMCVer`, `maxMCVer`), package/version, minSdk 31, targetSdk 34, `arm64-v8a` only, `extractNativeLibs=true`
-- All three libraries compressed in the APK (legacy packaging) and bundled license assets present
+- All four libraries compressed in the APK (legacy packaging) and bundled license assets present
 - Shim exports (`vkGetInstanceProcAddr`, `vkGetDeviceProcAddr`, `vk_icdGetInstanceProcAddr`, `vk_icdGetPhysicalDeviceProcAddr`, `vk_icdNegotiateLoaderICDInterfaceVersion`), SONAME `libvulkan.so`, only public `DT_NEEDED` libraries, clean vs diagnostic build contents
 - `libGLMojo.so` SONAME, all libraries ELF64 AArch64 with 16 KB (`0x4000`) LOAD alignment
 - `libvulkan_panfrost.so` SHA-256 matches the upstream v1.7.0 binary
