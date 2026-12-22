@@ -256,6 +256,10 @@ if extra:
 shim_bin = open(os.path.join(libdir, "libvulkan.so"), "rb").read()
 if b"pan_force_enable_shader_atomics" not in shim_bin:
     errors.append("libvulkan.so: shader atomics override option string missing")
+if b"panvk_linkerhook_unloads" not in shim_bin:
+    errors.append("libvulkan.so: linkerhook unload counter lookup missing")
+if b"android_unload_sphal_library" not in shim_bin:
+    errors.append("libvulkan.so: linkerhook unload protection lookup missing")
 has_trace = b"PANVK_SHIM_TRACE" in shim_bin
 has_prof = b"PANVK_SHIM_PROF" in shim_bin
 if expect_diag == "1":
@@ -272,7 +276,7 @@ if not re.search(r"SONAME.*\[libpanvk_linkerhook\.so\]", hook_dyn):
 if not re.search(r"GLOBAL", hook_dyn):
     errors.append("libpanvk_linkerhook.so: missing DF_1_GLOBAL flag (-Wl,-z,global)")
 hook_exported = {line.split()[-1] for line in read("hook.nm").splitlines() if line.strip()}
-for sym in ("panvk_linkerhook_pass_handles", "panvk_linkerhook_hits", "android_dlopen_ext", "android_load_sphal_library", "atrace_get_enabled_tags"):
+for sym in ("panvk_linkerhook_pass_handles", "panvk_linkerhook_hits", "panvk_linkerhook_unloads", "android_dlopen_ext", "android_load_sphal_library", "android_unload_sphal_library", "atrace_get_enabled_tags"):
     if sym not in hook_exported:
         errors.append(f"libpanvk_linkerhook.so: missing exported symbol {sym}")
 

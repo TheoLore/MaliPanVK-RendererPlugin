@@ -17,12 +17,14 @@
  *   2. Creates a second isolated namespace ("panvk-primary"), loads
  *      libpanvk_linkerhook.so (DF_1_GLOBAL) inside it to intercept Android's
  *      HAL loader lookups ("vulkan.*.so"), and loads a SONAME-patched copy of
- *      /system/lib64/libvulkan.so ("libpanvlk.so") via memfd into that
- *      namespace.
+ *      /system/lib64/libvulkan.so ("libpanvlk.so") via memfd (or a
+ *      temporary file fallback) into that namespace.
  *   3. Forwards vkGetInstanceProcAddr / vkGetDeviceProcAddr to libpanvlk.so,
  *      so Minecraft / SDL3 gets real Android VK_KHR_surface,
  *      VK_KHR_android_surface, and VK_KHR_swapchain backed directly by PanVK.
  *   4. Also exports the three vk_icd* entry points forwarded to PanVK directly.
+ *   5. The linkerhook protects the bundled ICD from android_unload_sphal_library
+ *      while the system loader is active, and forwards unloads for other handles.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -113,8 +115,10 @@ static _Atomic(VkInstance) g_last_instance = VK_NULL_HANDLE;
 
 typedef void (*PFN_pass_handles)(void *driver_handle,
                                  void *real_android_dlopen_ext,
-                                 void *real_android_get_exported_namespace);
+                                 void *real_android_get_exported_namespace,
+                                 void *real_android_unload_sphal_library);
 typedef int (*PFN_linkerhook_hits)(void);
+typedef int (*PFN_linkerhook_unloads)(void);
 
 static void split_dir(const char *path, char *dir_out, size_t dir_sz, const char **base_out)
 {
@@ -155,7 +159,7 @@ static void resolve_icd_path(const char *plugin_dir, char *out, size_t n)
     snprintf(out, n, "%s/%s", plugin_dir, ICD_FILE_NAME);
 }
 
-static void verify_loader_extensions(int (*hits_fn)(void))
+static void verify_loader_extensions(int (*hits_fn)(void), int (*unloads_fn)(void))
 {
     PFN_vkEnumerateInstanceExtensionProperties fn =
         (PFN_vkEnumerateInstanceExtensionProperties)g_loader_gipa(
@@ -164,32 +168,45 @@ static void verify_loader_extensions(int (*hits_fn)(void))
         LOGE("system loader does not resolve vkEnumerateInstanceExtensionProperties");
         return;
     }
-    uint32_t n = 0;
-    VkResult r = fn(NULL, &n, NULL);
+    uint32_t total = 0;
+    VkResult r = fn(NULL, &total, NULL);
     int has_surface = 0;
     int has_android_surface = 0;
-    if (r == VK_SUCCESS && n > 0) {
-        VkExtensionProperties *exts = calloc(n, sizeof(*exts));
+    if ((r == VK_SUCCESS || r == VK_INCOMPLETE) && total > 0) {
+        VkExtensionProperties *exts = calloc(total, sizeof(*exts));
         if (exts) {
-            if (fn(NULL, &n, exts) == VK_SUCCESS) {
-                for (uint32_t i = 0; i < n; i++) {
+            uint32_t written = total;
+            VkResult r2 = fn(NULL, &written, exts);
+            if (r2 == VK_SUCCESS || r2 == VK_INCOMPLETE) {
+                if (written > total)
+                    written = total;
+                for (uint32_t i = 0; i < written; i++) {
                     if (!strcmp(exts[i].extensionName, VK_KHR_SURFACE_EXTENSION_NAME))
                         has_surface = 1;
                     else if (!strcmp(exts[i].extensionName, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME))
                         has_android_surface = 1;
                 }
+            } else {
+                LOGW("vkEnumerateInstanceExtensionProperties -> VkResult=%d (count=%u)",
+                     (int)r2, written);
             }
             free(exts);
+        } else {
+            LOGE("out of memory enumerating %u loader extensions", total);
         }
+    } else if (r != VK_SUCCESS && r != VK_INCOMPLETE) {
+        LOGW("vkEnumerateInstanceExtensionProperties -> VkResult=%d", (int)r);
     }
     int hits = hits_fn ? hits_fn() : -1;
-    LOGI("PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d build=%s",
-         n, has_surface, has_android_surface, hits, g_shader_atomics_override,
-         PANVK_SHIM_DIAG ? "diag" : "clean");
+    int unloads = unloads_fn ? unloads_fn() : -1;
+    LOGI("PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d unloads=%d build=%s",
+         total, has_surface, has_android_surface, hits, g_shader_atomics_override,
+         unloads, PANVK_SHIM_DIAG ? "diag" : "clean");
 #if !PANVK_SHIM_DIAG
     fprintf(stdout,
-            "[PanVKShim] PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d\n",
-            n, has_surface, has_android_surface, hits, g_shader_atomics_override);
+            "[PanVKShim] PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d unloads=%d\n",
+            total, has_surface, has_android_surface, hits, g_shader_atomics_override,
+            unloads);
     fflush(stdout);
 #endif
     if (hits == 0) {
@@ -203,6 +220,40 @@ __attribute__((unused)) static int flag_default_on(const char *name)
     return !(v && v[0] == '0');
 }
 
+static int parse_bool_env(const char *value, int *out)
+{
+    if (!value || !*value)
+        return 0;
+    const char *start = value;
+    const char *end = value + strlen(value);
+    while (start < end && (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n'))
+        start++;
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n'))
+        end--;
+    size_t len = (size_t)(end - start);
+    char buf[16];
+    if (len == 0 || len >= sizeof(buf))
+        return 0;
+    for (size_t i = 0; i < len; i++) {
+        char c = start[i];
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        buf[i] = c;
+    }
+    buf[len] = '\0';
+    if (!strcmp(buf, "1") || !strcmp(buf, "true") ||
+        !strcmp(buf, "yes") || !strcmp(buf, "on")) {
+        *out = 1;
+        return 1;
+    }
+    if (!strcmp(buf, "0") || !strcmp(buf, "false") ||
+        !strcmp(buf, "no") || !strcmp(buf, "off")) {
+        *out = 0;
+        return 1;
+    }
+    return 0;
+}
+
 /* PanVK reports vertexPipelineStoresAndAtomics=false on PAN_ARCH 9..12
  * (Mali-G57/G68/G77/G78/G310/G610/G615/G620/G710/G715/G720) because those
  * GPUs may run vertex shaders for vertices a draw does not reference. Minecraft
@@ -212,20 +263,23 @@ __attribute__((unused)) static int flag_default_on(const char *name)
 static int enable_shader_atomics_override(void)
 {
     const char *v = getenv(SHADER_ATOMICS_ENV);
-    if (v && v[0]) {
-        if (!strcmp(v, "true"))
-            return 1;
-        if (!strcmp(v, "false"))
-            return 0;
-        LOGW("%s=%s is not \"true\" or \"false\"; leaving it unchanged",
-             SHADER_ATOMICS_ENV, v);
+    int enabled = 1;
+    if (v && *v) {
+        int parsed = 1;
+        if (parse_bool_env(v, &parsed)) {
+            enabled = parsed;
+        } else {
+            LOGW("%s=%s is not a recognized boolean; forcing true for Minecraft/Iris compatibility",
+                 SHADER_ATOMICS_ENV, v);
+            enabled = 1;
+        }
+    }
+    const char *normalized = enabled ? "true" : "false";
+    if (setenv(SHADER_ATOMICS_ENV, normalized, 1) != 0) {
+        LOGW("setenv(%s=%s) failed: %s", SHADER_ATOMICS_ENV, normalized, strerror(errno));
         return 0;
     }
-    if (setenv(SHADER_ATOMICS_ENV, "true", 1) != 0) {
-        LOGW("setenv(%s=true) failed: %s", SHADER_ATOMICS_ENV, strerror(errno));
-        return 0;
-    }
-    return 1;
+    return enabled;
 }
 
 static void load_once(void)
@@ -271,7 +325,6 @@ static void load_once(void)
     } else {
         LOGW("failed to open libdl_android.so: %s", dlerror());
     }
-
     /* Load the PanVK Android HAL ICD inside its isolated namespace. */
     g_icd = linker_ns_dlopen(driver_ns, icd_base, RTLD_LOCAL | RTLD_NOW);
     if (!g_icd) {
@@ -292,15 +345,25 @@ static void load_once(void)
         LOGE("failed to load %s from %s: %s", LINKERHOOK_FILE_NAME, plugin_dir, dlerror());
         return;
     }
+    void *real_android_unload = NULL;
+    void *vndksupport = linker_ns_dlopen(primary_ns, "libvndksupport.so", RTLD_LOCAL | RTLD_LAZY);
+    if (vndksupport) {
+        real_android_unload = dlsym(vndksupport, "android_unload_sphal_library");
+    } else {
+        LOGW("failed to open libvndksupport.so: %s", dlerror());
+    }
     PFN_pass_handles pass_handles =
         (PFN_pass_handles)dlsym(linkerhook, "panvk_linkerhook_pass_handles");
     PFN_linkerhook_hits hits_fn =
         (PFN_linkerhook_hits)dlsym(linkerhook, "panvk_linkerhook_hits");
+    PFN_linkerhook_unloads unloads_fn =
+        (PFN_linkerhook_unloads)dlsym(linkerhook, "panvk_linkerhook_unloads");
     if (!pass_handles) {
         LOGE("panvk_linkerhook_pass_handles not found in %s", LINKERHOOK_FILE_NAME);
         return;
     }
-    pass_handles(g_icd, real_android_dlopen_ext, real_android_get_exported_ns);
+    pass_handles(g_icd, real_android_dlopen_ext, real_android_get_exported_ns,
+                 real_android_unload);
 
     /* Load a SONAME-patched copy of /system/lib64/libvulkan.so ("libpanvlk.so")
      * inside panvk-primary so it does not collide with this shim's SONAME. */
@@ -320,7 +383,7 @@ static void load_once(void)
         return;
     }
 
-    verify_loader_extensions(hits_fn);
+    verify_loader_extensions(hits_fn, unloads_fn);
 }
 
 /* ---- Diagnostics (compiled out when PANVK_SHIM_DIAG=0) ------------------- */
@@ -705,7 +768,7 @@ static inline PFN_vkVoidFunction maybe_wrap(const char *name, PFN_vkVoidFunction
 #endif /* PANVK_SHIM_DIAG */
 
 /* ---- Correctness wrapper: reset cached gdpa on vkDestroyInstance --------- */
-static PFN_vkDestroyInstance real_DestroyInstance;
+static _Atomic(PFN_vkDestroyInstance) real_DestroyInstance = NULL;
 static VKAPI_ATTR void VKAPI_CALL
 wrapped_DestroyInstance(VkInstance instance, const VkAllocationCallbacks *pAlloc)
 {
@@ -714,8 +777,9 @@ wrapped_DestroyInstance(VkInstance instance, const VkAllocationCallbacks *pAlloc
         if (atomic_compare_exchange_strong(&g_last_instance, &expected, VK_NULL_HANDLE))
             atomic_store(&g_real_gdpa, NULL);
     }
-    if (real_DestroyInstance)
-        real_DestroyInstance(instance, pAlloc);
+    PFN_vkDestroyInstance destroy = atomic_load(&real_DestroyInstance);
+    if (destroy)
+        destroy(instance, pAlloc);
 }
 
 /* ---- Exported loader entry points ---------------------------------------- */
@@ -739,7 +803,7 @@ vkGetInstanceProcAddr(VkInstance instance, const char *pName)
 
     PFN_vkVoidFunction r = g_loader_gipa(instance, pName);
     if (!strcmp(pName, "vkDestroyInstance") && r) {
-        real_DestroyInstance = (PFN_vkDestroyInstance)r;
+        atomic_store(&real_DestroyInstance, (PFN_vkDestroyInstance)r);
         return traced("gipa", instance, pName, (PFN_vkVoidFunction)wrapped_DestroyInstance);
     }
     r = maybe_wrap(pName, r);

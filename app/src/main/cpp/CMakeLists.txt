@@ -10,8 +10,9 @@ if(NOT ANDROID)
 endif()
 
 # 1 = diagnostic shim (TRACE / PROF timers / stderr logging, PANVK_SHIM_DIAG=1)
-# 0 = clean release shim (logcat errors + one load line only; correctness
-#     wrappers such as surface lifetime and instance reset stay active).
+# 0 = clean release shim (logcat errors + one load line only; the
+#     vkDestroyInstance reset wrapper and linkerhook unload protection stay
+#     active).
 set(PANVK_SHIM_DIAG "0" CACHE STRING "Shim diagnostics: 1 (diagnostic) or 0 (clean)")
 if(NOT PANVK_SHIM_DIAG MATCHES "^[01]$")
     message(FATAL_ERROR "PANVK_SHIM_DIAG must be 0 or 1 (got '${PANVK_SHIM_DIAG}')")

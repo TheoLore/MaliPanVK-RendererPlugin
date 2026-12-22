@@ -15,19 +15,35 @@ panvk_shim.c from the Basalt Driver project:
     - ICD interface negotiation fallback; diagnostic TRACE/PROF modes
 
   Modified for MaliPanVK-RendererPlugin (v6):
-    - Loads the bundled PanVK ICD in a private isolated linker namespace
+    - Loads the bundled PanVK ICD in a private isolated panvk-driver namespace
+    - Loads a DF_1_GLOBAL linkerhook and a SONAME-patched copy of the system
+      libvulkan.so loader ("libpanvlk.so") in panvk-primary; forwards
+      vkGetInstanceProcAddr/vkGetDeviceProcAddr to that loader
     - Exports vk_icdGetInstanceProcAddr, vk_icdGetPhysicalDeviceProcAddr and
       vk_icdNegotiateLoaderICDInterfaceVersion in addition to
       vkGetInstanceProcAddr and vkGetDeviceProcAddr
+    - Force-enables pan_force_enable_shader_atomics for Minecraft/Iris on
+      Valhall GPUs and normalizes common boolean spellings
+    - Protects the bundled ICD from android_unload_sphal_library through the
+      linkerhook and reports intercepted unload requests in the startup summary
+    - Hardened namespace creation, ELF parsing and /proc/self/maps lookup
     - Clean release build by default (PANVK_SHIM_DIAG=0)
 
-The isolated linker namespace helpers (nsbypass.c, nsbypass.h, func_locator.c,
-arm64_func_locator.c, fake_dlfcn.c, fake_dlfcn.h, android_namespace_func.h,
-elf_defs.h, log.h) are adapted from MojoLauncher/mojoexec:
+The linkerhook and isolated linker namespace helpers are adapted from
+MojoLauncher/mojoexec (https://github.com/MojoLauncher/mojoexec):
 
-  mojoexec - https://github.com/MojoLauncher/mojoexec
+  mojoexec
   Copyright (c) 2026 Maksim Belov
   License: MIT (see Copper-mojoexec-MIT.txt)
+
+  Adapted files:
+    - app/src/main/cpp/panvk_linkerhook.c (from driver_helper/hook.c),
+      modified to hook android_dlopen_ext, android_load_sphal_library and
+      android_unload_sphal_library, protect the bundled ICD handle, and
+      expose hit/unload counters
+    - app/src/main/cpp/nsbypass.c, nsbypass.h, func_locator.c,
+      arm64_func_locator.c, fake_dlfcn.c, fake_dlfcn.h,
+      android_namespace_func.h, elf_defs.h and log.h
 
 The changes made for MaliPanVK-RendererPlugin are released under the
 Apache License 2.0; the adapted mojoexec files remain under the MIT License.

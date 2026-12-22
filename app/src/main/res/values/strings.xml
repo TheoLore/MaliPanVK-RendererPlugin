@@ -1,60 +1,106 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Mali PanVK Renderer</string>
+    <string name="toolbar_subtitle">Copper Launcher plugin</string>
 
-    <string name="hero_title">Mali PanVK</string>
-    <string name="hero_subtitle">Native Vulkan renderer plugin for Copper Launcher</string>
-    <string name="hero_badge">MALI GPU · ARM64 · VULKAN · NO ZINK</string>
+    <string name="hero_title">Native Vulkan on Mali</string>
+    <string name="hero_subtitle">Bundled Panfrost PanVK driver for Copper Launcher. No Zink, no OpenGL translation layer.</string>
+    <string name="hero_badge">MALI GPU · ARM64 · VULKAN 1.3</string>
 
     <string name="card_device_title">Device check</string>
-    <string name="device_status_ok">✓ arm64-v8a with /dev/mali0 present — looks compatible.</string>
-    <string name="device_status_api">⚠ Android 12 (API 31) or newer is required.</string>
-    <string name="device_status_no_abi">✗ Not arm64-v8a — this plugin only ships arm64-v8a libraries.</string>
-    <string name="device_status_no_mali">⚠ /dev/mali0 not found — a stock Mali kbase kernel driver is required.</string>
+    <string name="action_refresh">Refresh</string>
+    <string name="snack_check_refreshed">Device check refreshed</string>
+    <string name="device_status_ok">arm64-v8a with /dev/mali0 present — looks compatible.</string>
+    <string name="device_status_api">Android 12 (API 31) or newer is required.</string>
+    <string name="device_status_no_abi">Not arm64-v8a — this plugin only ships arm64-v8a libraries.</string>
+    <string name="device_status_no_mali">/dev/mali0 not found — a stock Mali kbase kernel driver is required.</string>
+
+    <string name="fact_device_label">Device</string>
+    <string name="fact_android_label">Android</string>
+    <string name="fact_abi_label">ABI</string>
+    <string name="fact_soc_label">SoC</string>
+    <string name="fact_mali_label">/dev/mali0</string>
+    <string name="fact_mali_present">Present</string>
+    <string name="fact_mali_missing">Not found</string>
 
     <string name="card_details_title">Renderer details</string>
-    <string name="details_body">• Renderer ID: panvk-panfrost
-• Loader shim: libvulkan.so (preloaded with DLOPEN=libvulkan.so)
-• Bundled ICD: libvulkan_panfrost.so — PanVK v1.7.0 (Mesa 27.0.0-devel, Vulkan 1.3.370)
-• EGL library: libEGL.so (system)
-• Placeholder GL library: libGLMojo.so (bundled stub, never called by the Vulkan renderer)
-• Renderer type: Vulkan-native — no Zink, no OpenGL/GLES renderer
-• Requirements: Android 12+ (API 31), arm64-v8a, stock Arm kbase (/dev/mali0), root-free</string>
+    <string name="fact_renderer_id_label">Renderer ID</string>
+    <string name="fact_renderer_id_value">panvk-panfrost</string>
+    <string name="fact_loader_label">Loader shim</string>
+    <string name="fact_loader_value">libvulkan.so (preloaded with DLOPEN=libvulkan.so)</string>
+    <string name="fact_icd_label">Bundled ICD</string>
+    <string name="fact_icd_value">PanVK v1.7.0 (Mesa 27.0.0-devel)\nVulkan 1.3.370</string>
+    <string name="fact_atomics_label">Shader atomics</string>
+    <string name="fact_atomics_value">pan_force_enable_shader_atomics=true\n(applied automatically)</string>
+    <string name="fact_egl_label">EGL library</string>
+    <string name="fact_egl_value">libEGL.so (system)</string>
+    <string name="fact_gl_label">GL placeholder</string>
+    <string name="fact_gl_value">libGLMojo.so (bundled stub, unused)</string>
+    <string name="fact_type_label">Renderer type</string>
+    <string name="fact_type_value">Vulkan-native · no Zink · no GL translation</string>
+    <string name="fact_requirements_label">Requirements</string>
+    <string name="fact_requirements_value">Android 12+ · arm64-v8a · kbase (/dev/mali0) · root-free</string>
+
+    <string name="driver_sha256">7ec4ffa9cfd141f3e38f9b1999a9ed8e17d4acce4fa0cce88edb1567fe926482</string>
+    <string name="driver_sha_block_format">libvulkan_panfrost.so\nSHA-256\n%1$s</string>
+    <string name="action_copy_sha">Copy SHA-256</string>
+    <string name="snack_sha_copied">Driver SHA-256 copied</string>
+    <string name="clip_sha_label">PanVK driver SHA-256</string>
 
     <string name="card_setup_title">Setup in Copper Launcher</string>
-    <string name="setup_body">1. Install this APK and open it once to run the device check.
-2. Copper → Settings → Video and renderer → Renderer → “Mali PanVK (Vulkan)”.
-3. Settings → Video and renderer → Vulkan Driver → “System driver”. Do not select Turnip or another custom driver: this plugin replaces the system libvulkan.so with its own loader shim.
-4. Edit the Minecraft instance → Graphics backend → Vulkan. Copper writes preferredGraphicsBackend=vulkan to options.txt for Minecraft 26.2+.
-5. On 4 GB RAM devices, set the instance Java heap to about 600 MB.
-6. Launch the instance. The shim loads libvulkan_panfrost.so from the plugin directory on first use.</string>
+    <string-array name="setup_steps">
+        <item>Install this APK and open it once to run the device check.</item>
+        <item>In Copper Launcher, open Settings → Video and renderer → Renderer and choose “Mali PanVK (Vulkan)”.</item>
+        <item>Set Vulkan Driver to “System driver”. Do not choose Turnip or another custom driver — the plugin supplies its own libvulkan.so loader shim.</item>
+        <item>Edit the Minecraft instance → Graphics backend → Vulkan. Copper writes preferredGraphicsBackend=vulkan to options.txt for Minecraft 26.2+.</item>
+        <item>On 4 GB RAM devices, set the instance Java heap to about 600 MB.</item>
+        <item>Launch the instance. On first use the shim loads libvulkan_panfrost.so from the plugin directory.</item>
+    </string-array>
 
     <string name="card_gpu_title">Supported Mali GPUs</string>
-    <string name="gpu_body">• Bifrost: Mali-G31, G51, G52, G71, G72, G76
-• Valhall (1st gen): Mali-G57, G68, G77, G78
-• Valhall / 5th-gen CSG: Mali-G610, G710, G615, G715, G720, Immortalis-G925, Immortalis-G1-Ultra
-
-PanVK talks to the stock Android kbase driver through /dev/mali0 and does not need root or a custom kernel driver. Adreno, PowerVR and other GPU families are not supported. System vendor Vulkan drivers are not used.</string>
+    <string name="gpu_group_bifrost">Bifrost</string>
+    <string name="gpu_group_valhall">Valhall (1st gen)</string>
+    <string name="gpu_group_csg">Valhall 5th-gen / CSG</string>
+    <string-array name="gpu_bifrost">
+        <item>Mali-G31</item>
+        <item>Mali-G51</item>
+        <item>Mali-G52</item>
+        <item>Mali-G71</item>
+        <item>Mali-G72</item>
+        <item>Mali-G76</item>
+    </string-array>
+    <string-array name="gpu_valhall">
+        <item>Mali-G57</item>
+        <item>Mali-G68</item>
+        <item>Mali-G77</item>
+        <item>Mali-G78</item>
+    </string-array>
+    <string-array name="gpu_csg">
+        <item>Mali-G610</item>
+        <item>Mali-G710</item>
+        <item>Mali-G615</item>
+        <item>Mali-G715</item>
+        <item>Mali-G720</item>
+        <item>Immortalis-G925</item>
+        <item>Immortalis-G1-Ultra</item>
+    </string-array>
+    <string name="gpu_note">PanVK talks to the stock Android kbase driver through /dev/mali0 and does not need root or a custom kernel driver. Adreno, PowerVR and other GPU families are not supported; system vendor Vulkan drivers are not used.</string>
 
     <string name="card_tuning_title">Tuning and diagnostics</string>
-    <string name="tuning_body">Optional PanVK environment settings (add to the plugin environment or launcher custom env):
-• PANVK_BC7_COMPACT=1 — quarter-memory BC7 emulation (slightly lossy, helps low-RAM devices)
-• PANVK_FORCE_IDVS=1 — force index-driven vertex shading
-• PANVK_NO_MEDIUMP=1 — disable mediump precision
-• MESA_SHADER_CACHE_DISABLE=true — disable the disk shader cache
-• PANVK_DEBUG=startup — PanVK startup diagnostics
-
-Diagnostic shim builds (CI workflow_dispatch with shim_diag=true) add per-frame PROF reports and honour PANVK_SHIM_TRACE=0/1, PANVK_SHIM_PROF=0/1 and PANVK_SHIM_QUIET=1. Release builds only log errors and the ICD load line.
-
-Logcat tags: PanVKShim, PanVK plugin helpers, PluginRenderSpec, MojoExec, GameRenderer. If the game starts with GL4ES instead, setupRenderer() failed: check the PanVKShim and PluginRenderSpec lines in logcat and confirm that only the System Vulkan driver is selected.</string>
+    <string name="tuning_intro">Optional PanVK environment settings. Add them to the plugin environment or the launcher custom environment.</string>
+    <string name="tuning_env_block">PANVK_BC7_COMPACT=1\nPANVK_FORCE_IDVS=1\nPANVK_NO_MEDIUMP=1\nMESA_SHADER_CACHE_DISABLE=true\nPANVK_DEBUG=startup</string>
+    <string name="action_copy_env">Copy env</string>
+    <string name="snack_env_copied">Environment copied</string>
+    <string name="clip_env_label">PanVK environment</string>
+    <string name="tuning_help">• PANVK_BC7_COMPACT=1 — quarter-memory BC7 emulation (slightly lossy; helps low-RAM devices)\n• PANVK_FORCE_IDVS=1 — force index-driven vertex shading\n• PANVK_NO_MEDIUMP=1 — disable mediump precision\n• MESA_SHADER_CACHE_DISABLE=true — disable the disk shader cache\n• PANVK_DEBUG=startup — PanVK startup diagnostics</string>
+    <string name="tuning_diag">Release builds log errors and the ICD load line only. Diagnostic CI builds add per-frame PROF reports and honour PANVK_SHIM_TRACE=0/1, PANVK_SHIM_PROF=0/1 and PANVK_SHIM_QUIET=1.\n\nLogcat tags: PanVKShim, PanVK plugin helpers, PluginRenderSpec, MojoExec, GameRenderer. If the game starts with GL4ES instead, check the PanVKShim and PluginRenderSpec lines and confirm that only the System Vulkan driver is selected.</string>
 
     <string name="card_credits_title">Credits and licenses</string>
-    <string name="credits_body">• PanVK / mali-panvk (libvulkan_panfrost.so) by JimVulkan and Mesa contributors — MIT license; bundled NOTICE and third-party notices.
-• Loader shim panvk_shim.c — original design by d4urw (Basalt Driver), v5 modifications by xzvince2, adapted for this plugin — Apache-2.0.
-• Isolated linker namespace helpers — adapted from MojoLauncher/mojoexec by Maksim Belov — MIT.
-• Renderer plugin scaffold — CopperLauncher/RendererPlugin (MaliPanVK-RendererPlugin is an independent community plugin, not an official Copper release).
+    <string name="credits_body">• PanVK / mali-panvk (libvulkan_panfrost.so) by JimVulkan and Mesa contributors — MIT license.\n\n• Loader shim panvk_shim.c — original design by d4urw (Basalt Driver), v5 modifications by xzvince2, adapted for this plugin — Apache-2.0.\n\n• Isolated linker namespace helpers — adapted from MojoLauncher/mojoexec by Maksim Belov — MIT.\n\n• Renderer plugin scaffold — CopperLauncher/RendererPlugin. MaliPanVK-RendererPlugin is an independent community plugin, not an official Copper release.</string>
+    <string name="action_view_licenses">View bundled licenses</string>
+    <string name="licenses_dialog_title">Bundled licenses</string>
+    <string name="snack_licenses_missing">No bundled licenses found</string>
+    <string name="snack_license_error">Could not open %1$s</string>
 
-Full license texts are bundled in the APK under assets/licenses/ and in the repository under licenses/.</string>
-
-    <string name="footer_text">MaliPanVK-RendererPlugin · Vulkan-only path · Package: io.github.theolore.malipanvk</string>
+    <string name="footer_text">MaliPanVK-RendererPlugin · v%1$s · Vulkan-only · io.github.theolore.malipanvk</string>
 </resources>
