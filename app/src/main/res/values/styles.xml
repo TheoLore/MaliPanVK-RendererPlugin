@@ -23,21 +23,21 @@
         <item name="cardCornerRadius">28dp</item>
     </style>
 
-    <style name="MaliPanVK.CardContent">
+    <style name="MaliPanVK.CardContent" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:orientation">vertical</item>
         <item name="android:padding">20dp</item>
     </style>
 
-    <style name="MaliPanVK.CardHeader">
+    <style name="MaliPanVK.CardHeader" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:gravity">center_vertical</item>
         <item name="android:orientation">horizontal</item>
     </style>
 
-    <style name="MaliPanVK.CardIcon">
+    <style name="MaliPanVK.CardIcon" parent="">
         <item name="android:layout_width">36dp</item>
         <item name="android:layout_height">36dp</item>
         <item name="android:background">@drawable/bg_icon_circle</item>
@@ -78,7 +78,7 @@
         <item name="iconPadding">6dp</item>
     </style>
 
-    <style name="MaliPanVK.CodeBlock">
+    <style name="MaliPanVK.CodeBlock" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
         <item name="android:background">@drawable/bg_code_block</item>
