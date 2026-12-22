@@ -34,9 +34,9 @@ Grab the signed APK from the [latest release](../../releases/latest):
 5. On 4 GB RAM devices, set the instance **Java heap to about 600 MB** to leave room for PanVK and the GPU buffers.
 6. Launch the instance.
 
-### What you should see in logcat
+### What you should see in the logs
 
-Filter by `PanVKShim`. On a clean release build the shim logs errors and one startup summary line, and mirrors them to stdout so launcher log views show them too:
+The shim logs errors and one startup summary line to logcat under the tag `PanVKShim`, and mirrors them to stdout so launcher log views show them too:
 
 ```text
 [PanVKShim] PanVK loader ready: ext_count=15 VK_KHR_surface=1 VK_KHR_android_surface=1 linkerhook_hits=1 atomics_override=1
