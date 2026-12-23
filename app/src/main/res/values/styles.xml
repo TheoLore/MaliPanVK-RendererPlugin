@@ -6,134 +6,32 @@
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 
-    <style name="Widget.MaliPanVK.Card" parent="Widget.Material3.CardView.Outlined">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginTop">16dp</item>
-        <item name="cardBackgroundColor">?attr/colorSurface</item>
-        <item name="strokeColor">?attr/colorOutlineVariant</item>
-        <item name="strokeWidth">1dp</item>
-        <item name="cardCornerRadius">24dp</item>
-        <item name="cardElevation">0dp</item>
-    </style>
-
-    <style name="Widget.MaliPanVK.Card.Hero" parent="Widget.MaliPanVK.Card">
-        <item name="cardBackgroundColor">?attr/colorPrimaryContainer</item>
-        <item name="strokeWidth">0dp</item>
-        <item name="cardCornerRadius">28dp</item>
-    </style>
-
-    <style name="MaliPanVK.CardContent" parent="">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:orientation">vertical</item>
-        <item name="android:padding">20dp</item>
-    </style>
-
-    <style name="MaliPanVK.CardHeader" parent="">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:gravity">center_vertical</item>
-        <item name="android:orientation">horizontal</item>
-    </style>
-
-    <style name="MaliPanVK.CardIcon" parent="">
-        <item name="android:layout_width">36dp</item>
-        <item name="android:layout_height">36dp</item>
-        <item name="android:background">@drawable/bg_icon_circle</item>
-        <item name="android:padding">8dp</item>
-        <item name="android:tint">?attr/colorOnSecondaryContainer</item>
-    </style>
-
-    <style name="MaliPanVK.StatusCard" parent="Widget.Material3.CardView.Filled">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginTop">12dp</item>
-        <item name="cardBackgroundColor">?attr/colorSurfaceVariant</item>
-        <item name="cardCornerRadius">16dp</item>
-        <item name="cardElevation">0dp</item>
-        <item name="strokeWidth">0dp</item>
-    </style>
-
-    <style name="MaliPanVK.CardAction" parent="Widget.Material3.Button.TextButton">
-        <item name="android:minWidth">0dp</item>
-        <item name="iconSize">18dp</item>
-        <item name="iconPadding">4dp</item>
-        <item name="iconGravity">textStart</item>
-    </style>
-
-    <style name="MaliPanVK.TonalAction" parent="Widget.Material3.Button.TonalButton">
-        <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginTop">12dp</item>
-        <item name="iconSize">18dp</item>
-        <item name="iconPadding">6dp</item>
-    </style>
-
-    <style name="MaliPanVK.OutlinedAction" parent="Widget.Material3.Button.OutlinedButton">
-        <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:layout_marginTop">12dp</item>
-        <item name="iconSize">18dp</item>
-        <item name="iconPadding">6dp</item>
-    </style>
-
-    <style name="MaliPanVK.CodeBlock" parent="">
-        <item name="android:layout_width">match_parent</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:background">@drawable/bg_code_block</item>
-        <item name="android:fontFamily">monospace</item>
-        <item name="android:lineSpacingExtra">3dp</item>
-        <item name="android:padding">14dp</item>
+    <style name="TextAppearance.MaliPanVK.Title" parent="TextAppearance.Material3.HeadlineMedium">
         <item name="android:textColor">?attr/colorOnSurface</item>
-        <item name="android:textSize">12sp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
     </style>
 
-    <style name="Widget.MaliPanVK.Chip" parent="Widget.Material3.Chip.Assist">
-        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
-        <item name="android:textSize">12sp</item>
-        <item name="chipBackgroundColor">?attr/colorSurfaceVariant</item>
-        <item name="chipCornerRadius">12dp</item>
-        <item name="chipEndPadding">12dp</item>
-        <item name="chipIconVisible">false</item>
-        <item name="chipMinHeight">32dp</item>
-        <item name="chipStartPadding">12dp</item>
-        <item name="chipStrokeWidth">0dp</item>
-        <item name="checkedIconVisible">false</item>
-        <item name="closeIconVisible">false</item>
-        <item name="ensureMinTouchTargetSize">false</item>
-    </style>
-
-    <style name="TextAppearance.MaliPanVK.HeroTitle" parent="TextAppearance.Material3.HeadlineSmall">
-        <item name="android:textColor">?attr/colorOnPrimaryContainer</item>
-        <item name="android:textStyle">bold</item>
-    </style>
-
-    <style name="TextAppearance.MaliPanVK.HeroSubtitle" parent="TextAppearance.Material3.BodyMedium">
-        <item name="android:textColor">?attr/colorOnPrimaryContainer</item>
-    </style>
-
-    <style name="TextAppearance.MaliPanVK.CardTitle" parent="TextAppearance.Material3.TitleMedium">
-        <item name="android:textColor">?attr/colorOnSurface</item>
-        <item name="android:textStyle">bold</item>
-    </style>
-
-    <style name="TextAppearance.MaliPanVK.CardBody" parent="TextAppearance.Material3.BodyMedium">
-        <item name="android:lineSpacingExtra">3dp</item>
+    <style name="TextAppearance.MaliPanVK.Subtitle" parent="TextAppearance.Material3.BodyLarge">
         <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
     </style>
 
-    <style name="TextAppearance.MaliPanVK.GroupLabel" parent="TextAppearance.Material3.LabelLarge">
+    <style name="TextAppearance.MaliPanVK.SectionTitle" parent="TextAppearance.Material3.TitleMedium">
         <item name="android:textColor">?attr/colorPrimary</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
     </style>
 
-    <style name="TextAppearance.MaliPanVK.FactLabel" parent="TextAppearance.Material3.BodySmall">
+    <style name="TextAppearance.MaliPanVK.Body" parent="TextAppearance.Material3.BodyMedium">
         <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+        <item name="android:lineSpacingExtra">3dp</item>
     </style>
 
-    <style name="TextAppearance.MaliPanVK.FactValue" parent="TextAppearance.Material3.BodyMedium">
-        <item name="android:fontFamily">monospace</item>
-        <item name="android:textColor">?attr/colorOnSurface</item>
-        <item name="android:textSize">13sp</item>
+    <style name="TextAppearance.MaliPanVK.Caption" parent="TextAppearance.Material3.BodySmall">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+        <item name="android:lineSpacingExtra">2dp</item>
+    </style>
+
+    <style name="TextAppearance.MaliPanVK.Footer" parent="TextAppearance.Material3.BodySmall">
+        <item name="android:textColor">?attr/colorOnSurfaceVariant</item>
+        <item name="android:gravity">center</item>
     </style>
 </resources>

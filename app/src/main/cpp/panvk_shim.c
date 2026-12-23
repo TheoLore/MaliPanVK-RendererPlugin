@@ -96,7 +96,11 @@ static void shim_log(int prio, const char *lvl, const char *fmt, ...)
 #define PATCHED_LOADER_NAME  "libpanvlk.so" /* exact 12-byte length of "libvulkan.so" */
 #define ICD_ENV_PATH         "PANVK_ICD_PATH"
 #define SHADER_ATOMICS_ENV   "pan_force_enable_shader_atomics"
+#define BC7_COMPACT_ENV      "PANVK_BC7_COMPACT"
 #define WANTED_ICD_INTERFACE_VERSION 5u
+
+/* Devices with this much RAM or less get the compact BC7 carrier by default. */
+#define LOW_RAM_KB (4ULL * 1024ULL * 1024ULL)
 
 /* ---- State --------------------------------------------------------------- */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
@@ -109,6 +113,7 @@ static PFN_vkVoidFunction (*g_icd_pdpa)(VkInstance, const char *) = NULL;
 static int g_trace = PANVK_SHIM_DIAG;
 static int g_prof = PANVK_SHIM_DIAG;
 static int g_shader_atomics_override = 0;
+static int g_bc7_compact_auto = 0;
 
 static _Atomic(PFN_vkGetDeviceProcAddr) g_real_gdpa = NULL;
 static _Atomic(VkInstance) g_last_instance = VK_NULL_HANDLE;
@@ -199,14 +204,14 @@ static void verify_loader_extensions(int (*hits_fn)(void), int (*unloads_fn)(voi
     }
     int hits = hits_fn ? hits_fn() : -1;
     int unloads = unloads_fn ? unloads_fn() : -1;
-    LOGI("PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d unloads=%d build=%s",
+    LOGI("PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d bc7_compact_auto=%d unloads=%d build=%s",
          total, has_surface, has_android_surface, hits, g_shader_atomics_override,
-         unloads, PANVK_SHIM_DIAG ? "diag" : "clean");
+         g_bc7_compact_auto, unloads, PANVK_SHIM_DIAG ? "diag" : "clean");
 #if !PANVK_SHIM_DIAG
     fprintf(stdout,
-            "[PanVKShim] PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d unloads=%d\n",
+            "[PanVKShim] PanVK loader ready: ext_count=%u VK_KHR_surface=%d VK_KHR_android_surface=%d linkerhook_hits=%d atomics_override=%d bc7_compact_auto=%d unloads=%d\n",
             total, has_surface, has_android_surface, hits, g_shader_atomics_override,
-            unloads);
+            g_bc7_compact_auto, unloads);
     fflush(stdout);
 #endif
     if (hits == 0) {
@@ -282,10 +287,40 @@ static int enable_shader_atomics_override(void)
     return enabled;
 }
 
+/* PanVK decodes emulated BC7 textures exactly at four times their storage
+ * size. On devices with 4 GB of RAM or less, default to PanVK's compact BC7
+ * carrier (a quarter of the memory, visibly lossy) unless the user already
+ * set PANVK_BC7_COMPACT. Set PANVK_BC7_COMPACT=0 to keep exact BC7. */
+static int enable_bc7_compact_on_low_ram(void)
+{
+    const char *v = getenv(BC7_COMPACT_ENV);
+    if (v && *v)
+        return 0;
+
+    unsigned long long kb = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            if (sscanf(line, "MemTotal: %llu kB", &kb) == 1)
+                break;
+        }
+        fclose(f);
+    }
+    if (kb == 0 || kb > LOW_RAM_KB)
+        return 0;
+    if (setenv(BC7_COMPACT_ENV, "1", 1) != 0) {
+        LOGW("setenv(%s=1) failed: %s", BC7_COMPACT_ENV, strerror(errno));
+        return 0;
+    }
+    return 1;
+}
+
 static void load_once(void)
 {
-    /* Must run before panvk_CreateInstance parses its drirc options. */
+    /* Must run before panvk_CreateInstance parses its options. */
     g_shader_atomics_override = enable_shader_atomics_override();
+    g_bc7_compact_auto = enable_bc7_compact_on_low_ram();
 
 #if PANVK_SHIM_DIAG
     g_trace = flag_default_on("PANVK_SHIM_TRACE");

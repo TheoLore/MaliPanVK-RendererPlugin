@@ -4,9 +4,9 @@
 # Usage: EXPECT_DIAG=0 scripts/verify_apk.sh path/to/app.apk
 #   EXPECT_DIAG=1 asserts that the diagnostic shim (TRACE/PROF strings) is present.
 #
-# Requires Android build-tools 34.0.0 (apksigner, aapt2) and NDK r27
+# Requires Android build-tools 34.0.0 (apksigner, aapt2) and NDK r29
 # (llvm-nm, llvm-readelf). ANDROID_HOME / ANDROID_SDK_ROOT and
-# ANDROID_NDK_HOME are honoured; CI sets them via android-actions/setup-android.
+# ANDROID_NDK_HOME are honoured.
 set -euo pipefail
 
 APK="${1:?usage: verify_apk.sh <path-to-apk>}"
@@ -15,7 +15,7 @@ EXPECT_DIAG="${EXPECT_DIAG:-0}"
 
 ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 BUILD_TOOLS="${BUILD_TOOLS:-$ANDROID_HOME/build-tools/34.0.0}"
-ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK:-$ANDROID_HOME/ndk/27.0.12077973}}"
+ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK:-$ANDROID_HOME/ndk/29.0.14206865}}"
 TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
 
 APKSIGNER="$BUILD_TOOLS/apksigner"
@@ -116,7 +116,7 @@ def badging_has(pattern, label):
     if not re.search(pattern, badging, re.M):
         errors.append(f"badging: missing {label} (pattern {pattern!r})")
 
-badging_has(r"^package: name='io\.github\.theolore\.malipanvk' versionCode='3' versionName='1\.0\.2'", "package/version")
+badging_has(r"^package: name='io\.github\.theolore\.malipanvk' versionCode='4' versionName='1\.1\.0'", "package/version")
 badging_has(r"^sdkVersion:'31'$", "minSdk 31")
 badging_has(r"^targetSdkVersion:'34'$", "targetSdk 34")
 m = re.search(r"^native-code:\s*(.*)$", badging, re.M)
@@ -194,6 +194,7 @@ echo "==> Checking ELF metadata"
 "$READELF" -d "$LIBDIR/libGLMojo.so" > "$TMP/glmojo.dyn"
 "$READELF" -h "$LIBDIR/libGLMojo.so" > "$TMP/glmojo.ehdr"
 "$READELF" -l --wide "$LIBDIR/libGLMojo.so" > "$TMP/glmojo.phdr"
+"$NM" -D --defined-only "$LIBDIR/libvulkan_panfrost.so" > "$TMP/panvk.nm"
 "$READELF" -d "$LIBDIR/libvulkan_panfrost.so" > "$TMP/panvk.dyn"
 "$READELF" -h "$LIBDIR/libvulkan_panfrost.so" > "$TMP/panvk.ehdr"
 "$READELF" -l --wide "$LIBDIR/libvulkan_panfrost.so" > "$TMP/panvk.phdr"
@@ -260,6 +261,8 @@ if b"panvk_linkerhook_unloads" not in shim_bin:
     errors.append("libvulkan.so: linkerhook unload counter lookup missing")
 if b"android_unload_sphal_library" not in shim_bin:
     errors.append("libvulkan.so: linkerhook unload protection lookup missing")
+if b"PANVK_BC7_COMPACT" not in shim_bin:
+    errors.append("libvulkan.so: low-RAM BC7 compact default missing")
 has_trace = b"PANVK_SHIM_TRACE" in shim_bin
 has_prof = b"PANVK_SHIM_PROF" in shim_bin
 if expect_diag == "1":
@@ -288,10 +291,15 @@ if not re.search(r"SONAME.*\[libGLMojo\.so\]", read("glmojo.dyn")):
 if not re.search(r"SONAME.*\[libvulkan_panfrost\.so\]", read("panvk.dyn")):
     errors.append("libvulkan_panfrost.so: SONAME is not libvulkan_panfrost.so")
 panvk_path = os.path.join(libdir, "libvulkan_panfrost.so")
-digest = hashlib.sha256(open(panvk_path, "rb").read()).hexdigest()
-expected_digest = "7ec4ffa9cfd141f3e38f9b1999a9ed8e17d4acce4fa0cce88edb1567fe926482"
-if digest != expected_digest:
-    errors.append(f"libvulkan_panfrost.so: SHA-256 mismatch ({digest})")
+panvk_exported = {line.split()[-1] for line in read("panvk.nm").splitlines() if line.strip()}
+for sym in ("HMI", "vk_icdGetInstanceProcAddr", "vk_icdGetPhysicalDeviceProcAddr", "vk_icdNegotiateLoaderICDInterfaceVersion"):
+    if sym not in panvk_exported:
+        errors.append(f"libvulkan_panfrost.so: missing exported symbol {sym}")
+panvk_bin = open(panvk_path, "rb").read()
+for opt in (b"PANVK_BC7_COMPACT", b"pan_force_enable_shader_atomics"):
+    if opt not in panvk_bin:
+        errors.append(f"libvulkan_panfrost.so: runtime option {opt.decode()} missing")
+digest = hashlib.sha256(panvk_bin).hexdigest()
 
 if errors:
     print("\n".join("FAIL: " + e for e in errors), file=sys.stderr)
@@ -301,7 +309,8 @@ print(f"Shim exports: {sorted(required_exports)}")
 print(f"Shim DT_NEEDED: {sorted(needed)}")
 print(f"Shim build: {'diagnostic (PANVK_SHIM_DIAG=1)' if expect_diag == '1' else 'clean (PANVK_SHIM_DIAG=0)'}")
 print("All four libraries: ELF64 AArch64, 16 KB (0x4000) LOAD alignment, SONAMEs OK")
-print("PanVK ICD SHA-256 matches the v1.7.0 release binary")
+print("PanVK ICD exports, runtime options and low-RAM defaults: OK")
+print(f"PanVK ICD SHA-256: {digest}")
 PY
 
 echo "==> All APK checks passed"

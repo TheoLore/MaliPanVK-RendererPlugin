@@ -1,3 +1,4 @@
+import org.gradle.api.GradleException
 import java.util.Properties
 
 plugins {
@@ -26,17 +27,22 @@ val hasReleaseKeystore = keystorePropertiesFile.exists() &&
         !keystoreProperties.getProperty(it).isNullOrBlank()
     }
 
+// libvulkan_panfrost.so is built from the vendored mali-panvk sources in
+// third_party/mali-panvk. The output is added to the main jniLibs source set
+// and merged into the APK alongside the CMake-built shim libraries.
+val panvkGeneratedDir = layout.buildDirectory.dir("panvk/generated")
+
 android {
     namespace = "io.github.theolore.malipanvk"
     compileSdk = 34
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         applicationId = "io.github.theolore.malipanvk"
         minSdk = 31
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.1.0"
 
         // Mali-only, 64-bit ARM devices.
         ndk {
@@ -56,6 +62,12 @@ android {
             cmake {
                 arguments += "-DPANVK_SHIM_DIAG=$panvkShimDiag"
             }
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.srcDir(panvkGeneratedDir)
         }
     }
 
@@ -108,9 +120,54 @@ android {
     }
 }
 
+// Registered after the android block so android.ndkDirectory resolves the
+// configured NDK version (r29) rather than AGP's default.
+val buildPanVK = tasks.register<Exec>("buildPanVK") {
+    group = "build"
+    description = "Builds libvulkan_panfrost.so from vendored mali-panvk sources"
+
+    val script = rootProject.file("scripts/build_panvk.sh")
+    val sourceDir = rootProject.file("third_party/mali-panvk")
+    val output = panvkGeneratedDir.get().file("arm64-v8a/libvulkan_panfrost.so").asFile
+    val ndkDir = android.ndkDirectory
+
+    commandLine("bash", script.absolutePath, ndkDir.absolutePath, output.absolutePath)
+
+    inputs.file(script)
+    inputs.dir(sourceDir.resolve("src"))
+    inputs.dir(sourceDir.resolve("include"))
+    inputs.dir(sourceDir.resolve("android"))
+    inputs.dir(sourceDir.resolve("subprojects/packagefiles"))
+    inputs.files(
+        sourceDir.resolve("build.sh"),
+        sourceDir.resolve("meson.build"),
+        sourceDir.resolve("meson.options"),
+        sourceDir.resolve("VERSION"),
+        sourceDir.resolve("subprojects/libdrm.wrap"),
+        sourceDir.resolve("subprojects/expat.wrap"),
+        sourceDir.resolve("subprojects/zlib.wrap")
+    )
+    outputs.file(output)
+
+    doFirst {
+        if (!ndkDir.isDirectory) {
+            throw GradleException(
+                "Android NDK not found at ${ndkDir.path}. Install the configured NDK via sdkmanager."
+            )
+        }
+        output.parentFile.mkdirs()
+    }
+}
+
+tasks.matching {
+    it.name == "preBuild" ||
+        (it.name.startsWith("merge") && it.name.endsWith("JniLibFolders"))
+}.configureEach {
+    dependsOn(buildPanVK)
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
-    implementation(libs.androidx.coordinatorlayout)
     implementation(libs.material)
 }

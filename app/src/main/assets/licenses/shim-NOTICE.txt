@@ -26,6 +26,8 @@ panvk_shim.c from the Basalt Driver project:
       Valhall GPUs and normalizes common boolean spellings
     - Protects the bundled ICD from android_unload_sphal_library through the
       linkerhook and reports intercepted unload requests in the startup summary
+    - Defaults PANVK_BC7_COMPACT=1 on devices with 4 GB of RAM or less when
+      the user has not set it
     - Hardened namespace creation, ELF parsing and /proc/self/maps lookup
     - Clean release build by default (PANVK_SHIM_DIAG=0)
 
