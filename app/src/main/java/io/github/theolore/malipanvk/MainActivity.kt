@@ -103,10 +103,16 @@ class MainActivity : AppCompatActivity() {
         val card = findViewById<MaterialCardView>(R.id.status_card)
         val titleView = findViewById<TextView>(R.id.status_title)
         val detailView = findViewById<TextView>(R.id.status_detail)
-        val containerAttr =
-            if (compatible) R.attr.colorPrimaryContainer else R.attr.colorErrorContainer
-        val onContainerAttr =
-            if (compatible) R.attr.colorOnPrimaryContainer else R.attr.colorOnErrorContainer
+        val containerAttr = if (compatible) {
+            com.google.android.material.R.attr.colorPrimaryContainer
+        } else {
+            com.google.android.material.R.attr.colorErrorContainer
+        }
+        val onContainerAttr = if (compatible) {
+            com.google.android.material.R.attr.colorOnPrimaryContainer
+        } else {
+            com.google.android.material.R.attr.colorOnErrorContainer
+        }
         val foreground = MaterialColors.getColor(card, onContainerAttr)
         card.setCardBackgroundColor(MaterialColors.getColor(card, containerAttr))
         titleView.text = getString(titleRes)
