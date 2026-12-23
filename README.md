@@ -33,11 +33,13 @@ Grab the signed APK from the [latest release](../../releases/latest):
 2. In Copper Launcher: **Settings → Video and renderer → Renderer → Mali PanVK (Vulkan)**.
 3. On the same screen, set **Vulkan Driver → System driver**. Do not choose Turnip or another custom driver.
 4. Edit the Minecraft instance → **Graphics backend → Vulkan**. For Minecraft 26.2+, Copper writes `preferredGraphicsBackend:vulkan` to `options.txt`.
-5. On 4 GB RAM devices, set the instance **Java heap to about 600 MB**.
+5. On 4 GB RAM devices the plugin automatically caps the Java heap at **600 MB** before the JVM starts, overriding Copper's memory slider. Leave the slider as-is.
 
 ### Memory guidance
 
-Minecraft's heap and PanVK's GPU allocations come from the same physical RAM. On a 4 GB phone, a large Java heap (for example 2 GB or more) leaves little room for the GPU and can make world loading stall or thrash. Keep the instance heap around **600 MB** on 4 GB devices and close background apps.
+Minecraft's heap and PanVK's GPU allocations come from the same physical RAM. Copper always passes `-Xms<N>` and `-Xmx<N>` from its global **Memory allocation** slider and can set both to almost the whole device RAM. On a 4 GB phone that leaves no room for PanVK, so world loading stalls or thrashes.
+
+To prevent this, `libvulkan.so` sets `_JAVA_OPTIONS=-Xms256M -Xmx600M` in its library constructor on devices with **4 GB RAM or less**, which HotSpot parses after Copper's command-line options. This is logged in logcat as `low RAM: capping Java heap via _JAVA_OPTIONS=...` and shows up as `Picked up _JAVA_OPTIONS` in the game log. If `_JAVA_OPTIONS` already contains `-Xmx`, the plugin leaves it alone. On larger devices, set Copper's memory slider as usual (~1–2 GB) and close background apps.
 
 ## Startup log
 
@@ -104,6 +106,7 @@ Optional overrides for troubleshooting:
 | --- | --- |
 | `PANVK_ICD_PATH` | Shim-only: load `libvulkan_panfrost.so` from another path. |
 | `PANVK_BC7_COMPACT=0\|1` | Override the low-RAM BC7 compact default. |
+| `_JAVA_OPTIONS=...` | On 4 GB devices, if this already contains `-Xmx`, the automatic heap cap is skipped; otherwise the shim appends `-Xms256M -Xmx600M` before the JVM starts. |
 | `pan_force_enable_shader_atomics=false` | Opt out of the shader atomics override (Iris will reject PanVK on Valhall). |
 | `MESA_SHADER_CACHE_DISABLE=true` | Disable PanVK's disk shader cache. |
 | `PANVK_DEBUG=startup` | PanVK startup diagnostics in logcat. |
@@ -123,7 +126,7 @@ Adreno, PowerVR and other GPU families are not supported. System vendor Vulkan d
 - PanVK's kbase backend prioritizes portability over peak performance. Field reports for native Vulkan Minecraft 26.x setups on Mali-G68 show roughly **18–25 FPS at 100% resolution** and **30–55 FPS** at reduced render resolution, with present times around 30–45 ms.
 - Render distance, resolution scale and simulation distance have the largest effect.
 - First launch compiles pipelines and is slower than later launches.
-- On 4 GB devices, the default compact BC7 mode plus a ~600 MB Java heap gives the best chance of stable world loading.
+- On 4 GB devices, the default compact BC7 mode plus the automatic 600 MB Java heap cap gives the best chance of stable world loading.
 
 ## Diagnostics
 
@@ -144,7 +147,7 @@ Logcat tags to inspect: `PanVKShim`, `PluginRenderSpec`, `MojoExec`, `GameRender
 | --- | --- |
 | Plugin not listed in Copper | Install the APK normally, open it once, then re-open Copper's Video and renderer settings. Requires arm64 Android 12+. |
 | Game falls back to GL4ES / OpenGL | Confirm **Renderer = Mali PanVK (Vulkan)** and **Vulkan Driver = System driver**. Check logcat for `PanVKShim` errors such as `dlopen(...libvulkan_panfrost.so) failed`. |
-| World loading stalls / freezes on 4 GB devices | Set Minecraft's Java heap to ~600 MB, reduce render distance/resolution, close background apps, and confirm the startup line shows `bc7_compact_auto=1` (or set `PANVK_BC7_COMPACT=1`). |
+| World loading stalls / freezes on 4 GB devices | Confirm the game log contains `Picked up _JAVA_OPTIONS: -Xms256M -Xmx600M` (not Copper's `-Xmx` value), the startup line shows `bc7_compact_auto=1`, reduce render distance/resolution, close background apps, and keep Copper's memory slider low. |
 | `does not support required features ... vertexPipelineStoresAndAtomics` | Confirm the startup line shows `atomics_override=1` and `pan_force_enable_shader_atomics` is not set to `false`. |
 | Crash or Vulkan initialisation error | Make sure Minecraft is set to the **Vulkan** graphics backend and update to the latest release APK. Report issues with a diagnostic build logcat (`PANVK_SHIM_TRACE`/`PANVK_SHIM_PROF`). |
 | `vk_icdGetInstanceProcAddr not found` | The extracted `libvulkan_panfrost.so` is missing or corrupted; reinstall the APK. |

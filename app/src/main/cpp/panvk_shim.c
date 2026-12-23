@@ -102,6 +102,69 @@ static void shim_log(int prio, const char *lvl, const char *fmt, ...)
 /* Devices with this much RAM or less get the compact BC7 carrier by default. */
 #define LOW_RAM_KB (4ULL * 1024ULL * 1024ULL)
 
+/* Low-RAM devices also get a safe Java heap cap; Copper's memory slider can
+ * otherwise force -Xms/-Xmx to almost the whole device RAM. */
+#define LOW_RAM_JAVA_HEAP_MB 600
+#define LOW_RAM_JAVA_INIT_MB 256
+
+static unsigned long long read_total_ram_kb(void)
+{
+    unsigned long long kb = 0;
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            if (sscanf(line, "MemTotal: %llu kB", &kb) == 1)
+                break;
+        }
+        fclose(f);
+    }
+    return kb;
+}
+
+static int env_has_xmx(const char *value)
+{
+    if (!value)
+        return 0;
+    const char *p = value;
+    while ((p = strstr(p, "-Xmx")) != NULL) {
+        if (p == value || p[-1] == ' ' || p[-1] == '\t')
+            return 1;
+        p += 4;
+    }
+    return 0;
+}
+
+/* CopperLauncher loads DLOPEN=libvulkan.so with System.load() before it starts
+ * the in-process JVM. HotSpot parses _JAVA_OPTIONS after the command line, so
+ * setting it here caps/replaces Copper's -Xms/-Xmx on 4 GB devices. */
+__attribute__((constructor))
+static void cap_low_ram_java_heap(void)
+{
+    const char *existing = getenv("_JAVA_OPTIONS");
+    if (env_has_xmx(existing))
+        return;
+    unsigned long long kb = read_total_ram_kb();
+    if (kb == 0 || kb > LOW_RAM_KB)
+        return;
+
+    char value[512];
+    int ret;
+    if (existing && *existing) {
+        ret = snprintf(value, sizeof(value), "%s -Xms%dM -Xmx%dM",
+                       existing, LOW_RAM_JAVA_INIT_MB, LOW_RAM_JAVA_HEAP_MB);
+    } else {
+        ret = snprintf(value, sizeof(value), "-Xms%dM -Xmx%dM",
+                       LOW_RAM_JAVA_INIT_MB, LOW_RAM_JAVA_HEAP_MB);
+    }
+    if (ret <= 0 || (size_t)ret >= sizeof(value))
+        return;
+    if (setenv("_JAVA_OPTIONS", value, 1) == 0) {
+        __android_log_print(ANDROID_LOG_INFO, TAG,
+                            "low RAM: capping Java heap via _JAVA_OPTIONS=%s", value);
+    }
+}
+
 /* ---- State --------------------------------------------------------------- */
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static void *g_icd = NULL;
@@ -297,16 +360,7 @@ static int enable_bc7_compact_on_low_ram(void)
     if (v && *v)
         return 0;
 
-    unsigned long long kb = 0;
-    FILE *f = fopen("/proc/meminfo", "r");
-    if (f) {
-        char line[256];
-        while (fgets(line, sizeof(line), f)) {
-            if (sscanf(line, "MemTotal: %llu kB", &kb) == 1)
-                break;
-        }
-        fclose(f);
-    }
+    unsigned long long kb = read_total_ram_kb();
     if (kb == 0 || kb > LOW_RAM_KB)
         return 0;
     if (setenv(BC7_COMPACT_ENV, "1", 1) != 0) {

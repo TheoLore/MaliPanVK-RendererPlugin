@@ -28,6 +28,8 @@ panvk_shim.c from the Basalt Driver project:
       linkerhook and reports intercepted unload requests in the startup summary
     - Defaults PANVK_BC7_COMPACT=1 on devices with 4 GB of RAM or less when
       the user has not set it
+    - Caps the Java heap at 600 MB via _JAVA_OPTIONS on devices with 4 GB
+      of RAM or less before the JVM starts (when _JAVA_OPTIONS has no -Xmx)
     - Hardened namespace creation, ELF parsing and /proc/self/maps lookup
     - Clean release build by default (PANVK_SHIM_DIAG=0)
 

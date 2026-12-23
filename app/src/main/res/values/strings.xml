@@ -13,7 +13,7 @@
     <string name="status_no_mali_detail">/dev/mali0 was not found. This plugin needs the stock Arm Mali kbase kernel driver.</string>
 
     <string name="setup_title">Setup</string>
-    <string name="setup_steps">1. Install and open this app once.\n\n2. Copper Launcher → Settings → Video and renderer → Renderer → Mali PanVK (Vulkan).\n\n3. Set Vulkan Driver to System driver.\n\n4. Edit the Minecraft instance → Graphics backend → Vulkan.\n\n5. On 4 GB RAM devices, set the instance Java heap to about 600 MB.</string>
+    <string name="setup_steps">1. Install and open this app once.\n\n2. Copper Launcher → Settings → Video and renderer → Renderer → Mali PanVK (Vulkan).\n\n3. Set Vulkan Driver to System driver.\n\n4. Edit the Minecraft instance → Graphics backend → Vulkan.\n\n5. On 4 GB RAM devices the Java heap is capped at 600 MB automatically. Do not raise Copper\'s memory slider for this plugin.</string>
 
     <string name="gpus_title">Supported Mali GPUs</string>
     <string name="gpus_list">Bifrost — G31, G51, G52, G71, G72, G76\nValhall — G57, G68, G77, G78\n5th gen / CSG — G610, G615, G710, G715, G720, G925, G1-Ultra</string>
